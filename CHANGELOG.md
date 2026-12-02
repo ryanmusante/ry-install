@@ -3,22 +3,24 @@ Changes for ry-install
 
 Newest first. Versioning is MAJOR.MINOR.PATCH.
 
-7.304.0
+7.305.0
 -------
 
-  - consistency: the time-sync WARN and root-UUID generator error drop e.g.
+  - sysctl: a missing sysctl(8) hints pacman -Syu procps-ng, without --needed
+  - summary: an installed ddcutil no longer adds an i2c-group manual step;
+    the -Syu news review points at cachyos.org/blog, not the wiki
 
 
-7.260.0 - 7.303.0
+7.260.0 - 7.304.0
 -----------------
 
-  - configuration: 7.260.0 an unreadable boot file FAILs and is restored
-  - configuration: 7.267.0 - 7.271.0 a refused write names the lapsed cache
+  - configuration: 7.260.0 an unreadable boot file FAILs and is restored;
+    7.267.0 - 7.271.0 a refused write names the lapsed cache
   - packages: 7.267.0 - 7.271.0 a refused package step reads not run
   - guard: 7.260.0 fish_read_limit is pinned to 1 GiB; 7.264.0 a few-byte
     inherited value no longer breaks startup
-  - preflight: 7.260.0 the ESP gate refuses XBOOTLDR and an ESP not at /boot
-  - preflight: 7.268.0 a ppid-scoped sudo ticket exits 3
+  - preflight: 7.260.0 the ESP gate refuses XBOOTLDR and an ESP not at /boot;
+    7.268.0 a ppid-scoped sudo ticket exits 3
   - preflight: 7.269.0 a verifypw that lets sudo -v skip authentication
     prompts once; 7.274.0 an unmanaged boot-critical path is refused
   - lock: 7.276.0 any symlinked lock directory is refused as a symlink
@@ -47,6 +49,8 @@ Newest first. Versioning is MAJOR.MINOR.PATCH.
     abbreviations; refusals read refusing to; --help groups its sections
   - consistency: 7.300.0 _run capture and fstab size errors read capture
     directory and temp file; the timeout clamp WARN prints its value bare
+  - consistency: 7.304.0 the time-sync WARN and root-UUID generator error
+    drop e.g.
 
 
 7.256.0 - 7.258.0
@@ -226,8 +230,8 @@ Newest first. Versioning is MAJOR.MINOR.PATCH.
   - cli: 7.234.0 -h and -v exit 1 on a full stdout (closed too, under fish 3)
   - preflight: 7.219.0 MODULES are checked against each installed kernel;
     7.224.0 a locked pacman database stops the run before any deploy
-  - preflight: 7.225.0 the modprobe.d check names directives in match order
-  - preflight: 7.233.0 /boot and ESP checks read the topmost non-autofs mount
+  - preflight: 7.225.0 the modprobe.d check names directives in match order;
+    7.233.0 /boot and ESP checks read the topmost non-autofs mount
   - preflight: 7.234.0 iommu=off counts as no IOMMU; HOOKS need a build script
   - lock: 7.233.0 a pidfile from an earlier boot or a reused PID is reclaimed,
     an unreadable one fails closed

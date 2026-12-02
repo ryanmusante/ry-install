@@ -1,9 +1,9 @@
 #!/usr/bin/env fish
-# ry-install v7.304.0 (2026-11-26) — CachyOS config manager for the Beelink GTR9 Pro (gfx1151)
+# ry-install v7.305.0 (2026-12-01) — CachyOS config manager for the Beelink GTR9 Pro (gfx1151)
 if begin; set -lx LC_ALL C; status filename | string match -qr -- '^(-|Standard input|/dev/(stdin|fd/0)|/proc/self/fd/0)$'; or status stack-trace | string match -q -- '*from sourcing*'; end; echo "[ERR] ry-install: must be run as a file, not sourced or piped (use ./ry-install.fish)" >&2; return 1; end
 
 # ── HEADER: VERSION + EXIT CODES + PROFILE CONSTANTS ──
-set -g VERSION "7.304.0"; set -g EXIT_OK 0; set -g EXIT_FAIL 1; set -g EXIT_USAGE 2; set -g EXIT_PREFLIGHT 3; set -g EXIT_BOOT_CRIT 4; set -g EXIT_LOCK 5
+set -g VERSION "7.305.0"; set -g EXIT_OK 0; set -g EXIT_FAIL 1; set -g EXIT_USAGE 2; set -g EXIT_PREFLIGHT 3; set -g EXIT_BOOT_CRIT 4; set -g EXIT_LOCK 5
 set -g EXIT_GEN_NOFN 11; set -g EXIT_GEN_NOUUID 12; set -g EXIT_GEN_SYSCTL 13; set -g EXIT_GEN_ENVD 14 # internal gen-fail sentinels (fn return only)
 set -g EXIT_AS_MISUSE 250; set -g EXIT_RUN_TMPFAIL 251; set -g EXIT_RUN_MISUSE 255 # internal sentinels (fn return only)
 status job-control none; set -g IFS \n\ \t; set -g fish_read_limit 1073741824 # config.fish job control, IFS or read limit would steer this run
@@ -170,7 +170,7 @@ if test "$_fish_ok" -eq 0; echo "[ERR] fish 3.6+ required (found: $_fish_ver)" >
 set --erase _fish_ver _fish_parts _fish_minor _fish_ok
 if not status test-feature regex-easyesc; echo "[ERR] fish feature regex-easyesc is off — JSONL escaping needs it (drop no-regex-easyesc from fish_features)" >&2; _ry_exit $EXIT_PREFLIGHT; end
 set -l _ry_iu (set -U -n | string match -r -- $_ry_irx); set --erase _ry_irx # set -q sees a universal: refuse it
-if set -q _ry_iu[1]; echo "[ERR] fish universal variable(s) named like internal state: $_ry_iu — clear with: set -eU $_ry_iu" >&2; _ry_exit $EXIT_PREFLIGHT; end
+if set -q _ry_iu[1]; echo "[ERR] fish universal variable(s) named like internal state: $_ry_iu — clear with: set --erase -U $_ry_iu" >&2; _ry_exit $EXIT_PREFLIGHT; end
 set --erase _ry_iu
 
 # ── TMP ROOT (PINNED /tmp) + COREUTILS PROBES ──
@@ -2259,7 +2259,7 @@ function _ip_pacman_invoke --description "_ip_run_and_verify sub: Run full pacma
         _err_cont "  Skipping package install — remove the lock file manually if no pacman process is active"
         set -ga _RY_PKG_FAIL_EV "pacman database locked"; _ip_seed_revert; return 1 # nothing installed: the seed must not outlive it
     end
-    _info "System upgrade proceeding unattended — review archlinux.org/news and wiki.cachyos.org post-install"
+    _info "System upgrade proceeding unattended — review archlinux.org/news and cachyos.org/blog post-install"
     set -g _RY_PKG_ALL $argv; set -g _RY_PKG_DEP_HELD; set -g _RY_PKG_HELD (_ip_conflict_held $argv) # held: --noconfirm answers N to 'Remove X?', aborting all of -Syu
     set -q _RY_PKG_HELD[1]; and _log "PKG_CONFLICT_HELD: $_RY_PKG_HELD (an installed package conflicts; installed after -Syu)"
     set -l _q_pre (command pacman -Q 2>/dev/null | command sha256sum 2>/dev/null | string match -rg -- '^(\S+)'); test "$pipestatus[1]" -eq 0; or set _q_pre "" # name+version fingerprint; empty pre/post = fail-open true
@@ -3457,19 +3457,14 @@ function _rdi_summary --description "_ry_do_install sub: Matrix, then the DO NOT
     end
     _log "INFO: Manual steps required:"; _log "INFO:   1. Start a new shell to pick up new commands (bash: hash -r; fish rescans PATH automatically)"
     _log "INFO:   2. REBOOT to apply kernel cmdline and module changes" # the matrix Next line says it on screen
-    set -l _post_uname (command getent passwd $_MY_UID 2>/dev/null | command head -n 1 | command awk -F: '{print $1}'); set -l _post_q (string escape -- "$_post_uname") # single resolve; quoted for the printed commands
+    set -l _post_uname (command getent passwd $_MY_UID 2>/dev/null | command head -n 1 | command awk -F: '{print $1}'); set -l _post_q (string escape -- "$_post_uname") # single resolve; quoted for the printed command
     if command -q pacman; and command pacman -Qq realtime-privileges >/dev/null 2>&1
         if test -n "$_post_uname"; and not contains -- realtime (command id -Gn -- "$_post_uname" 2>/dev/null | string split -- ' ')
             _rdi_hint "Manual step: sudo usermod -aG realtime $_post_q (then log out and back in) — PipeWire RT scheduling"
         end
     end
-    if command -q pacman; and command pacman -Qq ddcutil >/dev/null 2>&1
-        if test -n "$_post_uname"; and not contains -- i2c (command id -Gn -- "$_post_uname" 2>/dev/null | string split -- ' ')
-            _rdi_hint "Manual step: sudo usermod -aG i2c $_post_q (then log out and back in) — ddcutil monitor control"
-        end
-    end
     set -q _RY_NFT_KMODS_GONE; and _rdi_hint "Manual step: /etc/nftables.conf NOT deployed — running kernel $_RY_NFT_KMODS_GONE's modules are gone (upgraded since boot), so nft -c could not validate it; reboot, then re-run "(string escape -- (string replace -r -- '^(?!.*/)' ./ (status filename)))
-    test "$SYSTEM_UPGRADED" = true; and _rdi_hint "Manual step: -Syu ran unattended — review archlinux.org/news and wiki.cachyos.org for this upgrade's notes"
+    test "$SYSTEM_UPGRADED" = true; and _rdi_hint "Manual step: -Syu ran unattended — review archlinux.org/news and cachyos.org/blog for this upgrade's notes"
     _log "INFO: Post-reboot verification: ./ry-verify.fish in the ry-verify clone"
     if test "$INSTALL_HAD_ERRORS" = true; _log "WARN: Done (with errors — see above)"; else; _log "OK: Done!"; end
 end
@@ -3665,7 +3660,7 @@ end
 function _post_sysctl --argument-names target --description "Post-hook: apply sysctl tunables"
     if not command -q sysctl
         _warn "sysctl(8) not found — tunables apply at next boot via systemd-sysctl.service"
-        _info "  Install procps-ng for immediate apply: sudo pacman -Syu --needed procps-ng"; _log "POST_SYSCTL_SKIP_NO_SYSCTL: target=$target"; return 0
+        _info "  Install procps-ng for immediate apply: sudo pacman -Syu procps-ng"; _log "POST_SYSCTL_SKIP_NO_SYSCTL: target=$target"; return 0
     end
     _run sudo -n sysctl --system; set -l _sc_rc $status
     if test "$_sc_rc" -ne 0
@@ -3944,11 +3939,9 @@ switch "$MODE"
 end
 switch "$MODE"
     case install-file
-        _ry_do_install_file "$INSTALL_FILE_TARGET"
-        _set_exit $status
+        _ry_do_install_file "$INSTALL_FILE_TARGET"; _set_exit $status
     case install
-        _ry_do_install
-        _set_exit $status
+        _ry_do_install; _set_exit $status
     case '*'
         _log "ERR: Unknown mode: $MODE"
         _msg_print --force ERR "Unknown mode: $MODE"

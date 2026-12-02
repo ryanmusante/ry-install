@@ -1,6 +1,6 @@
 # ry-install
 
-**Version 7.304.0** · [Changelog](CHANGELOG.md)
+**Version 7.305.0** · [Changelog](CHANGELOG.md)
 
 ry-install deploys a tuned CachyOS configuration on the Beelink GTR9 Pro (Ryzen AI Max+ 395 / gfx1151 / Strix Halo). In one unattended, idempotent run, `ry-install.fish` renders 18 [Managed Files](#managed-files), installs and removes `pacman` packages, masks and enables systemd units, and rewrites the fstab. Verification ships separately as [ry-verify](https://github.com/ryanmusante/ry-verify).
 
@@ -37,7 +37,7 @@ A run that reaches Preflight closes with the Totals line and a verdict: `PASS` o
 
 The bare invocation is the unattended install, all 6 phases; `--install-file <path>` re-deploys one managed file. `--verify` and `--check` belong to [ry-verify](https://github.com/ryanmusante/ry-verify) and, like positional arguments, exit `2` here. `--help` (`-h`) and `--version` (`-v`) are the only stdout output — every result goes to stderr.
 
-Each run that passes argument parsing writes one JSONL log (`0600`) to `~/ry-install/logs/YYYY-MM-DD/MODE-YYYYMMDD-HHMMSS±ZZZZ-PID.jsonl`, where `MODE` is `install` or `install-file`.
+Each run that passes argument parsing, other than `--help` and `--version`, writes one JSONL log (`0600`) to `~/ry-install/logs/YYYY-MM-DD/MODE-YYYYMMDD-HHMMSS±ZZZZ-PID.jsonl`, where `MODE` is `install` or `install-file`.
 
 Each step gets one row in the run summary, with one of these results:
 
@@ -205,7 +205,7 @@ New values reach programs started after the next graphical login; a running Stea
 - `POWERDEVIL_NO_DDCUTIL=1` — PowerDevil DDC/CI off; silences `org_kde_powerdevil` i2c errors
 - `PROTON_LOCAL_SHADER_CACHE=1` — per-game shader cache
 - `RADV_PERFTEST=nggc,nircache` — RADV NGG culling (opt-in on GFX11+) and the per-stage NIR cache; a per-title `RADV_PERFTEST=` replaces both
-- `SDL_GAMECONTROLLER_IGNORE_DEVICES=0x3434/0x0e20,0x3434/0xd030,0x3434/0x0b00` — SDL games skip the Keychron K2 HE, Link receiver, and Q0 HE joystick interfaces; needs Steam Input off per title; under proton-cachyos, `wayland` keeps the list only with `PROTON_NO_STEAMINPUT=0`, and `sdlinput` always drops the list
+- `SDL_GAMECONTROLLER_IGNORE_DEVICES=0x3434/0x0e20,0x3434/0xd030,0x3434/0x0b00` — SDL games skip the Keychron K2 HE, Link receiver, and Q0 HE joystick interfaces; needs Steam Input off per title; under proton-cachyos, `wayland` in a Wayland session keeps the list only with `PROTON_NO_STEAMINPUT=0`, and `sdlinput` always drops the list
 - `VKD3D_DEBUG=none` — vkd3d logging off
 - `VKD3D_SHADER_DEBUG=none` — vkd3d shader logging off
 - `WINEDEBUG=-all` — Wine debug channels off

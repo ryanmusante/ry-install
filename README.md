@@ -1,6 +1,6 @@
 # ry-install
 
-**Version 7.305.0** · [Changelog](CHANGELOG.md)
+**Version 7.306.0** · [Changelog](CHANGELOG.md)
 
 ry-install deploys a tuned CachyOS configuration on the Beelink GTR9 Pro (Ryzen AI Max+ 395 / gfx1151 / Strix Halo). In one unattended, idempotent run, `ry-install.fish` renders 18 [Managed Files](#managed-files), installs and removes `pacman` packages, masks and enables systemd units, and rewrites the fstab. Verification ships separately as [ry-verify](https://github.com/ryanmusante/ry-verify).
 
@@ -201,9 +201,9 @@ New values reach programs started after the next graphical login; a running Stea
 - `GSK_RENDERER=gl` — GTK4 GL renderer; the Vulkan renderer aborts on gfx1151
 - `MANGOHUD=1` — HUD on for Vulkan titles
 - `MANGOHUD_DLSYM=1` — OpenGL dlsym hook, already MangoHud's default; 0.8.4 never reads it
-- `MESA_SHADER_CACHE_MAX_SIZE=16G` — Mesa shader cache cap
+- `MESA_SHADER_CACHE_MAX_SIZE=16G` — Mesa shader cache cap; Proton titles on the per-game cache use Mesa's single-file cache, which has no cap
 - `POWERDEVIL_NO_DDCUTIL=1` — PowerDevil DDC/CI off; silences `org_kde_powerdevil` i2c errors
-- `PROTON_LOCAL_SHADER_CACHE=1` — per-game shader cache
+- `PROTON_LOCAL_SHADER_CACHE=1` — proton-cachyos per-game shader cache in the Steam library's `shadercache/<appid>`; opt-in, and it switches Mesa to the single-file cache
 - `RADV_PERFTEST=nggc,nircache` — RADV NGG culling (opt-in on GFX11+) and the per-stage NIR cache; a per-title `RADV_PERFTEST=` replaces both
 - `SDL_GAMECONTROLLER_IGNORE_DEVICES=0x3434/0x0e20,0x3434/0xd030,0x3434/0x0b00` — SDL games skip the Keychron K2 HE, Link receiver, and Q0 HE joystick interfaces; needs Steam Input off per title; under proton-cachyos, `wayland` in a Wayland session keeps the list only with `PROTON_NO_STEAMINPUT=0`, and `sdlinput` always drops the list
 - `VKD3D_DEBUG=none` — vkd3d logging off
@@ -245,7 +245,7 @@ The drop-in ships at priority `95`, after the vendor `70-cachyos-settings.conf`.
 - `/dev/ntsync` — Proton reads it directly; `PROTON_NO_NTSYNC=1` opts out.
 - `PROTON_FSR4_UPGRADE=1` — the proton-cachyos lever that upgrades FSR 3.1 titles to FSR 4; set it per title in the Steam launch options, never session-wide; a version can be pinned as `PROTON_FSR4_UPGRADE=4.0.0` (`4.0.0` or `4.1.1`; more only through OptiScaler). `PROTON_FSR4_INDICATOR=1` draws only the watermark and is not shipped.
 - `cpu_stats` ships enabled; `cpu_temp` stays commented out — to turn it on, add it on its own line in the MangoHud generator of both scripts and in ry-verify's `_verify_static_user` directive list, then `--install-file` the file. `cpu_custom_temp_sensor` is inert: MangoHud reads `apu_cpu_temp` from `gpu_metrics` first. Zen 5 `cpu_power` is open upstream ([MangoHud #1794](https://github.com/flightlessmango/MangoHud/issues/1794)).
-- `game-performance` — the CachyOS wrapper needs `power-profiles-daemon`, whose service this profile masks, so it runs the game unchanged; the profile pins the `powersave` governor with EPP `performance` instead.
+- `game-performance` — the CachyOS wrapper drives `powerprofilesctl`, or `tlpctl` under TLP; with `power-profiles-daemon` masked here it runs the game unchanged, and with neither command installed it exits `1` without starting the game; the profile pins the `powersave` governor with EPP `performance` instead.
 
 ### Bluetooth Audio
 

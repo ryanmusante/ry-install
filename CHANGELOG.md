@@ -3,17 +3,18 @@ Changes for ry-install
 
 Newest first. Versioning is MAJOR.MINOR.PATCH.
 
-7.305.0
+7.306.0
 -------
 
-  - sysctl: a missing sysctl(8) hints pacman -Syu procps-ng, without --needed
-  - summary: an installed ddcutil no longer adds an i2c-group manual step;
-    the -Syu news review points at cachyos.org/blog, not the wiki
+  - readme: game-performance names tlpctl and its exit 1 without either
+    command; the per-game Proton cache is opt-in and has no size cap
 
 
-7.260.0 - 7.304.0
+7.260.0 - 7.305.0
 -----------------
 
+  - sysctl: 7.305.0 a missing sysctl(8) hints pacman -Syu procps-ng,
+    without --needed
   - configuration: 7.260.0 an unreadable boot file FAILs and is restored;
     7.267.0 - 7.271.0 a refused write names the lapsed cache
   - packages: 7.267.0 - 7.271.0 a refused package step reads not run
@@ -43,6 +44,8 @@ Newest first. Versioning is MAJOR.MINOR.PATCH.
   - logging: 7.265.0 every run logs KERNEL_RELEASE;
     7.267.0 - 7.270.0 refused steps log _LAPSE
   - logging: 7.303.0 restart skips log not changed, not identical bytes
+  - summary: 7.305.0 an installed ddcutil no longer adds an i2c-group manual
+    step; the -Syu news review points at cachyos.org/blog, not the wiki
   - consistency: 7.264.0 messages read user bus, re-deploy and pidfile;
     7.265.0 --help names the 7200 s floor
   - consistency: 7.273.0 - 7.275.0 messages drop sentence periods and

@@ -8,6 +8,8 @@ Newest first. Versioning is MAJOR.MINOR.PATCH.
 
   - readme: game-performance names tlpctl and its exit 1 without either
     command; the per-game Proton cache is opt-in and has no size cap
+  - readme: PROTON_LOG=1 names the Wine, DXVK and vkd3d log values to set
+    per title, since the session turns those logs off
 
 
 7.260.0 - 7.305.0

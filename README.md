@@ -195,7 +195,7 @@ The length of each array among the shared tunables is a drift tripwire in `_ir_v
 
 ### Session Environment
 
-New values reach programs started after the next graphical login; a running Steam keeps its old environment.
+New values reach programs started after the next graphical login; a running Steam keeps its old environment. Under proton-cachyos, a `PROTON_LOG=1` run also needs `WINEDEBUG=+timestamp,+pid,+tid,+seh,+unwind,+threadname,+debugstr,+loaddll,+mscoree`, `DXVK_LOG_LEVEL=info`, `VKD3D_DEBUG=warn`, and `VKD3D_SHADER_DEBUG=fixme` in that title's launch options, because Proton fills in its logging values only where a variable is unset.
 
 - `DXVK_LOG_LEVEL=none` — DXVK logging off
 - `GSK_RENDERER=gl` — GTK4 GL renderer; the Vulkan renderer aborts on gfx1151

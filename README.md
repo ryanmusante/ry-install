@@ -1,8 +1,8 @@
 # ry-install
 
-**Version 7.306.0** · [Changelog](CHANGELOG.md)
+**Version 7.307.0** · [Changelog](CHANGELOG.md)
 
-ry-install deploys a tuned CachyOS configuration on the Beelink GTR9 Pro (Ryzen AI Max+ 395 / gfx1151 / Strix Halo). In one unattended, idempotent run, `ry-install.fish` renders 18 [Managed Files](#managed-files), installs and removes `pacman` packages, masks and enables systemd units, and rewrites the fstab. Verification ships separately as [ry-verify](https://github.com/ryanmusante/ry-verify).
+ry-install deploys a tuned CachyOS profile on the Beelink GTR9 Pro (Ryzen AI Max+ 395 / gfx1151 / Strix Halo). In one unattended, idempotent run, `ry-install.fish` renders 18 [Managed Files](#managed-files), installs and removes `pacman` packages, masks and enables systemd units, and rewrites the fstab. Verification ships separately as [ry-verify](https://github.com/ryanmusante/ry-verify).
 
 ## Quick Start
 
@@ -10,8 +10,8 @@ ry-install deploys a tuned CachyOS configuration on the Beelink GTR9 Pro (Ryzen 
 > Run as your normal user — never run the script itself with `sudo`. Meet [Requirements](#requirements) first. The unattended run **removes packages** ([Packages](#packages)). Reboot, then verify with [ry-verify](https://github.com/ryanmusante/ry-verify).
 
 ```fish
-git clone https://github.com/ryanmusante/ry-install.git
-cd ry-install
+git clone https://github.com/ryanmusante/ry-install.git ~/src/ry-install
+cd ~/src/ry-install
 chmod +x ry-install.fish
 sudo -v
 ./ry-install.fish
@@ -27,7 +27,7 @@ A run that reaches Preflight closes with the Totals line and a verdict: `PASS` o
 | Shell | fish 3.6 or newer, with its default `regex-easyesc` feature on |
 | Hardware | CPU matching `Ryzen AI Max` — on any other CPU the run exits `3` unless overridden via [Environment Overrides](#environment-overrides) |
 | BIOS | flat 85 W ceiling, `TjMax = 90 °C` — see [BIOS](#bios) |
-| Privileges | normal user with sudo rights; `sudo -v` cached before the run and re-armed every 30 s — when it is not cached, the run prompts if stdin and stderr are both a TTY, and exits `3` otherwise, if the prompt fails, if no credential ends up cached (`timestamp_timeout=0`), or if the credential is tied to the parent process (`timestamp_type=ppid`); an `--install-file` of a user file needs no sudo |
+| Privileges | normal user with sudo rights; `sudo -v` cached before the run and re-armed every 30 s — when no credential is cached, the run prompts if stdin and stderr are both a TTY, and exits `3` if either is not, if the prompt fails, if no credential ends up cached (`timestamp_timeout=0`), or if the credential is tied to the parent process (`timestamp_type=ppid`); an `--install-file` of a user file needs no sudo |
 | Tools | GNU coreutils, `findmnt`, `awk`, `grep`, `find`, `cmp`, `curl`, `getent`, `pacman`, `mkinitcpio`, `sdboot-manage`, `bootctl`, `systemctl` |
 
 ## Usage
@@ -57,7 +57,7 @@ Each step gets one row in the run summary, with one of these results:
 | `0` | OK — success and `WARN`-only runs |
 | `1` | a failed install step, or `-h`/`-v` output that could not be written |
 | `2` | bad arguments, a non-absolute, unmanaged, or repeated `--install-file`, or root misuse |
-| `3` | missing dependency; uncached sudo that no TTY prompt resolved, or a sudo credential tied to the parent process; a failed gate (root UUID, hardware, systemd, disk, ESP, pacman lock, network); a fish universal variable named like internal state; fish's `regex-easyesc` feature turned off; failed config validation; an unusable HOME, `~/ry-install` tree, or `/tmp` |
+| `3` | a missing dependency; uncached sudo that no TTY prompt resolved, or a sudo credential tied to the parent process; a failed gate (root UUID, hardware, systemd, disk, ESP, pacman lock, network); a fish universal variable named like internal state; fish older than 3.6 or an unparsable fish version; fish's `regex-easyesc` feature turned off; failed config validation; an unusable HOME, `~/ry-install` tree, or `/tmp` |
 | `4` | boot-critical — boot cascade or post-rebuild sanity failed, or an earlier package or boot-file failure blocked the rebuild; **do not reboot**, resolve first |
 | `5` | lock — another live instance holds the lock; a stale pidfile is reclaimed, an ambiguous one fails closed |
 
@@ -67,7 +67,7 @@ Skipping the hardware check is the risky override — a wrong-CPU deploy writes 
 
 - `RY_RUN_TIMEOUT=<sec>` — per-command wall-clock cap; default `3600`, `0` disables; package, boot, and database commands get at least `7200`
 - `RY_INSTALL_SKIP_HARDWARE_CHECK=1` — warn and continue when the CPU model does not match `EXPECTED_CPU_MATCH` or cannot be read, instead of exiting `3`
-- `NO_COLOR` — disable colored output when set to a non-empty value ([no-color.org](https://no-color.org))
+- `NO_COLOR` — disable colored output when set to a non-empty value ([no-color.org](https://no-color.org)); `TERM=dumb` disables color too
 
 ## Managed Files
 
@@ -91,8 +91,8 @@ Files are listed in deploy order. System files land `0644` and user files `0600`
 - `/etc/nftables.conf` — default-deny-inbound, IPv4 ping allowed, ICMPv6 base accept
 - `/etc/default/cpupower-service.conf` — governor (`powersave`)
 - `/etc/sysctl.d/95-ry-overrides.conf` — NMI watchdog off, `fq` qdisc, TCP `bbr`, TCP and VM tunables
-- `/etc/udev/rules.d/99-ry-perf.rules` — NVMe scheduler `none`, P-State EPP, GPU DPM level `high`, `LIBINPUT_IGNORE_DEVICE` for the Xbox Wireless Controller
-- `/etc/modprobe.d/60-ry-modules.conf` — `amdxdna` blacklist; comment-only while `BLACKLIST_AMDXDNA=false`
+- `/etc/udev/rules.d/99-ry-perf.rules` — NVMe scheduler `none`, P-State EPP `performance`, GPU DPM level `high`, `LIBINPUT_IGNORE_DEVICE` for the Xbox Wireless Controller
+- `/etc/modprobe.d/60-ry-modules.conf` — `amdxdna` blacklist; comment-only while `BLACKLIST_AMDXDNA` is `false`
 
 ### User
 
@@ -103,9 +103,9 @@ Files are listed in deploy order. System files land `0644` and user files `0600`
 ## Install Flow
 
 1. **Preflight** — sudo cache, dependency, systemd, disk, ESP, pacman-lock, and network gates; a warn-only time-sync check; config validation. The first failed gate ends the run with exit `3`.
-2. **Packages** — seed `mkinitcpio.conf`, `pacman -Syu`, install `PKGS_ADD` (re-marked explicit even when `-Syu` fails) and any `EXPECTED_VULKAN_PKGS` member not yet installed, refresh `updatedb`/`pkgfile`. A member of either list that an installed package conflicts with, directly or through a dependency, installs after `-Syu`, replacing the conflicting package; the run summary names what it removed. A `-Syu` that fails, or is skipped because the pacman database is locked or the `mkinitcpio.conf` seed failed to deploy, restores the original `mkinitcpio.conf`, and Configuration leaves it in place.
-3. **Configuration** — deploy 18 embedded configs atomically.
-4. **Services** — six steps, in order:
+2. **Packages** — seed `mkinitcpio.conf`, `pacman -Syu`, install `PKGS_ADD` (re-marked explicit even when `-Syu` fails) and any `EXPECTED_VULKAN_PKGS` member not yet installed, refresh `updatedb`/`pkgfile`. A member of either list that an installed package conflicts with, directly or through a dependency, installs after `-Syu`, replacing the conflicting package; the run summary names each package removed this way. A `-Syu` that fails, or is skipped because the pacman database is locked or the `mkinitcpio.conf` seed failed to deploy, restores the original `mkinitcpio.conf`, and Configuration leaves it in place.
+3. **Configuration** — deploy 18 embedded configs atomically. If `nft -c` fails because `-Syu` removed the running kernel's module tree, the run leaves `/etc/nftables.conf` undeployed and turns the `Configuration: file deployment` summary row `FAIL`; reboot, then re-run.
+4. **Services** — 6 steps, in order:
    1. fstab options
    2. resolved restart
    3. package removal — `PKGS_ADD` re-marked explicit first; held after an earlier package or boot-file failure
@@ -123,7 +123,7 @@ Files are listed in deploy order. System files land `0644` and user files `0600`
 
 **Backups** — a `.ry.bak` copy lands in `~/ry-install/backups/` under a slash-encoded name (`/etc/fstab` → `_etc_fstab.ry.bak`) each time a run rewrites one of the 4 boot files or the fstab, replacing the previous copy; a copy that fails prints a `WARN`, and the rewrite proceeds.
 
-**fstab rewrite** — ext4 rows get `noatime,lazytime,commit=10` in column 4, replacing `defaults`, `relatime`, `atime`, `strictatime`, `nolazytime`, and every existing `commit=`; every other row is byte-preserved. An ext4 row with fewer than 4 fields, or whose column 4 is all digits (options column missing), is left untouched and turns the `Services: fstab options` summary row `WARN`. A power loss can discard up to 10 s of metadata.
+**fstab rewrite** — ext4 rows get `noatime,lazytime,commit=10` in column 4, replacing `defaults`, `relatime`, `atime`, `strictatime`, `nolazytime`, and every existing `commit=`; every other row is byte-preserved. An ext4 row with fewer than 4 fields, or whose column 4 is all digits (options column missing), is left untouched and turns the `Services: fstab options` summary row `WARN`. A power loss can discard up to 10 s of metadata changes, and `lazytime` can leave timestamp-only updates up to 24 h behind on disk.
 
 ## Embedded Values
 
@@ -132,7 +132,7 @@ Files are listed in deploy order. System files land `0644` and user files `0600`
 
 All tunables are `set -g` globals; after editing both scripts, re-run or `--install-file` the affected file.
 
-The length of each array among the shared tunables is a drift tripwire in `_ir_validate_counts` of both scripts — `KERNEL_PARAMS:15` among them; the accepted-value sets `_RY_DPM_LEVELS`, `_RY_EPP_LEVELS`, and `_RY_BLUEZ_ROLES` carry no pin, and an array only one script carries, such as `_RY_PKG_MANAGED_SERVICES` here, is pinned in that script alone. Adding or dropping an element also means updating that `NAME:<n>` in each script that pins it; otherwise that script refuses to run with `NAME count drift` and exits `3`. Update any count this README quotes too, such as the 15 kernel tokens in [Managed Files](#managed-files).
+Both scripts pin each shared array's length in `_ir_validate_counts` as a drift tripwire; `KERNEL_PARAMS:15` is one. The accepted-value sets `_RY_DPM_LEVELS`, `_RY_EPP_LEVELS`, and `_RY_BLUEZ_ROLES` carry no pin, and an array only one script carries, such as `_RY_PKG_MANAGED_SERVICES` here, is pinned in that script alone. Adding or dropping an element also means updating that `NAME:<n>` in each script that pins it; otherwise that script refuses to run with `NAME count drift` and exits `3`. Update any count this README quotes too, such as the 15 kernel tokens in [Managed Files](#managed-files).
 
 ### Bootloader Keys
 
@@ -148,7 +148,7 @@ The length of each array among the shared tunables is a drift tripwire in `_ir_v
 ### Kernel Parameters
 
 - `amd_pstate=active` — CPPC autonomous mode; the `amd-pstate-epp` scaling driver
-- `btusb.enable_autosuspend=n` — keep the BT controller powered; no reconnect stalls
+- `btusb.enable_autosuspend=n` — keep the Bluetooth controller powered; no reconnect stalls
 - `fsck.mode=force` — full fsck on every boot, not only when the filesystem asks
 - `fsck.repair=yes` — auto-repair whatever fsck finds
 - `iommu=pt` — passthrough default domain; low DMA overhead
@@ -165,7 +165,7 @@ The length of each array among the shared tunables is a drift tripwire in `_ir_v
 
 ### Initramfs
 
-`HOOKS` order is an invariant, checked with hook and module presence before `mkinitcpio.conf` is deployed and by an `--install-file` of `mkinitcpio.conf` or `sdboot-manage.conf`, which also runs the preflight disk-space gate: `base` first, `fsck` last, no duplicates, and `systemd` before `autodetect`, `keyboard`, and `sd-vconsole`; `autodetect` before `microcode` and `modconf`; `keyboard` before `sd-vconsole`; `modconf` before `kms`; `block` before `filesystems`.
+`HOOKS` order is an invariant: `base` first, `fsck` last, no duplicates, and `systemd` before `autodetect`, `keyboard`, and `sd-vconsole`; `autodetect` before `microcode` and `modconf`; `keyboard` before `sd-vconsole`; `modconf` before `kms`; `block` before `filesystems`. The order is checked, with hook and module presence, before `mkinitcpio.conf` is deployed and by an `--install-file` of `mkinitcpio.conf` or `sdboot-manage.conf`, which also runs the preflight disk-space gate.
 
 - `MKINITCPIO_MODULES` = `amdgpu` → `MODULES=()`
 - `MKINITCPIO_HOOKS` = `base`, `systemd`, `autodetect`, `microcode`, `modconf`, `kms`, `keyboard`, `sd-vconsole`, `block`, `filesystems`, `fsck` → `HOOKS=()`
@@ -174,7 +174,7 @@ The length of each array among the shared tunables is a drift tripwire in `_ir_v
 
 ### Service Keys
 
-`DNSOverTLS=` and `DNSSEC=` are unset by design — the router does DoT upstream and validates DNSSEC. `NM_WIFI_POWERSAVE` is `2` because the MT7925 spikes latency otherwise. `CPUPOWER_GOVERNOR` is `powersave` so the CPPC floor drops to minimum at idle; `EPP_PREFERENCE` `performance` steers the firmware toward performance and stays writable. `BLACKLIST_AMDXDNA` is `false` because the IOMMU is on; [Tuning Notes](#tuning-notes) has the reverse switch. `WP_BLUEZ_ROLES` is the role list WirePlumber documents as its default, minus `hfp_hf` and `hfp_ag`, so a Bluetooth speaker with a microphone, such as the Marshall Middleton II, stays on A2DP when an app opens a microphone; as an explicit list it also leaves off the `bap_bcast_*` (Auracast) and `asha_sink` (hearing aid) roles PipeWire enables when the key is unset.
+`DNSOverTLS=` and `DNSSEC=` are unset by design — the router does DoT upstream and validates DNSSEC. `NM_WIFI_POWERSAVE` is `2` because the MT7925 spikes latency otherwise. `CPUPOWER_GOVERNOR` is `powersave` so the CPPC floor drops to minimum at idle; an `EPP_PREFERENCE` of `performance` steers the firmware toward performance and stays writable. `BLACKLIST_AMDXDNA` is `false` because the IOMMU is on; [Tuning Notes](#tuning-notes) has the reverse switch. `WP_BLUEZ_ROLES` is the role list WirePlumber documents as its default, minus `hfp_hf` and `hfp_ag`, so a Bluetooth speaker with a microphone, such as the Marshall Middleton II, stays on A2DP when an app opens a microphone. As an explicit list, `WP_BLUEZ_ROLES` also leaves off the `bap_bcast_*` (Auracast) and `asha_sink` (hearing aid) roles PipeWire enables when the key is unset.
 
 - `RESOLVED_MDNS` = `no` → `MulticastDNS=`
 - `RESOLVED_LLMNR` = `no` → `LLMNR=`
@@ -217,7 +217,7 @@ The drop-in ships at priority `95`, after the vendor `70-cachyos-settings.conf`.
 - `kernel.nmi_watchdog` = `0` — NMI watchdog off
 - `net.core.default_qdisc` = `fq` — pairs with BBR
 - `net.ipv4.tcp_congestion_control` = `bbr` — BBR congestion control
-- `net.ipv4.tcp_notsent_lowat` = `16384` — cap unsent buffer at 16 KiB
+- `net.ipv4.tcp_notsent_lowat` = `16384` — cap the unsent buffer at 16 KiB
 - `net.ipv4.tcp_slow_start_after_idle` = `0` — keep the congestion window across idle
 - `vm.compaction_proactiveness` = `0` — proactive compaction off
 - `vm.max_map_count` = `2147483642` — map headroom for games (SteamOS value)
@@ -249,18 +249,18 @@ The drop-in ships at priority `95`, after the vendor `70-cachyos-settings.conf`.
 
 ### Bluetooth Audio
 
-- `WP_BLUEZ_ROLES` leaves out HFP and HSP, so a Bluetooth speaker's microphone is unavailable. To take calls through it, add `hfp_hf hfp_ag` in both scripts, raise the `WP_BLUEZ_ROLES:4` tripwire to `6` in each `_ir_validate_counts`, then `--install-file` the drop-in; `wpctl settings --save bluetooth.autoswitch-to-headset-profile false` keeps A2DP until you pick the headset profile for a call.
+- `WP_BLUEZ_ROLES` leaves out HFP and HSP, so a Bluetooth speaker's microphone is unavailable. To take calls through the speaker, add `hfp_hf hfp_ag` in both scripts, raise the `WP_BLUEZ_ROLES:4` tripwire to `6` in each `_ir_validate_counts`, then `--install-file` the drop-in; `wpctl settings --save bluetooth.autoswitch-to-headset-profile false` keeps A2DP until you pick the headset profile for a call.
 - LE Audio needs `Experimental = true` and `KernelExperimental = 6fbaf188-05e0-496a-9885-d6ddfdb4e03e` (ISO socket) under `[General]` in `/etc/bluetooth/main.conf`; the profile's `main.conf` sets neither, so the `bap_*` roles stay idle and audio plays over A2DP.
 
 ### Kernel Parameter Notes
 
 Adding or dropping a token means editing `KERNEL_PARAMS` in both scripts and its `KERNEL_PARAMS:15` tripwire in each `_ir_validate_counts`, plus the token count in [Managed Files](#managed-files) — see [Embedded Values](#embedded-values); otherwise both scripts exit `3` with `KERNEL_PARAMS count drift`.
 
-- `iommu=pt` — IOMMU on for the XDNA NPU, VFIO, and SR-IOV; to shed the DMA-mapping overhead on a box using none of them, add `amd_iommu=off`, set `BLACKLIST_AMDXDNA true`, and re-run.
+- `iommu=pt` — IOMMU on for the XDNA NPU, VFIO, and SR-IOV; to shed the DMA-mapping overhead on a box using none of them, add `amd_iommu=off` and set `BLACKLIST_AMDXDNA` to `true` in both scripts, then re-run.
 - `ipv6.disable=1` — the ruleset carries the ICMPv6 base accept, so the fallback entry still gets working NDP; for dual-stack, drop the token, add any service-specific IPv6 rules, and re-run.
 - `pcie_aspm.policy=performance` — addresses Bluetooth reconnect and NVMe latency; plain `pcie_aspm=off` only inherits the BIOS state.
 - `mt7925e.disable_aspm=1` — pairs with `pcie_aspm.policy=performance` at the endpoint driver; coredumps are still reported on the Wi-Fi adapter without it. Drop either token to restore the default.
-- `LINUX_FALLBACK_OPTIONS="quiet"` — the fallback entry carries none of the managed kernel parameters but `quiet`, so it boots with the IOMMU on, IPv6 enabled, and firmware-default ASPM; `sdboot-manage` writes one only when a fallback initramfs image exists, which the stock `mkinitcpio` preset template no longer builds. From `systemd-boot-manager` 22, `sdboot-manage` writes no fallback entry and ignores this key, and builds each entry's `options` line from `/etc/kernel/cmdline`; from 23 it also appends `LINUX_OPTIONS`, so the line carries every managed token twice — harmless, since both copies hold the same value and `ry-verify` checks only presence.
+- `LINUX_FALLBACK_OPTIONS="quiet"` — the fallback entry carries none of the managed kernel parameters but `quiet`, so it boots with the IOMMU on, IPv6 enabled, and firmware-default ASPM. `sdboot-manage` writes that entry only when a fallback initramfs image exists, which the stock mkinitcpio preset template no longer builds. From `systemd-boot-manager` 22, `sdboot-manage` writes no fallback entry and ignores this key, and builds each entry's `options` line from `/etc/kernel/cmdline`. From 23, `sdboot-manage` also appends `LINUX_OPTIONS`, so the line carries every managed token twice — harmless, since both copies hold the same value and ry-verify checks only presence.
 - `timeout 0` with `default @saved` — with no saved entry (fresh ESP), systemd-boot picks by its own sort order and can boot the fallback unseen; hold a key at power-on and select the tuned entry once.
 
 ## BIOS
@@ -269,7 +269,7 @@ Multi-thread gains flatten past ~85 W. Under `Advanced → AMD CBS → SMU Commo
 
 ## Troubleshooting
 
-**Boot failure** — boot a live USB and `arch-chroot` into the installed system, then run `mkinitcpio -P`, `sdboot-manage gen`, and `bootctl --graceful update`.
+**Boot failure** — boot a live USB, mount the root filesystem at `/mnt` and the ESP at `/mnt/boot`, `arch-chroot /mnt`, then run `mkinitcpio -P`, `sdboot-manage gen`, and `bootctl --graceful update`.
 
 **PipeWire permission denied** — `sudo usermod -aG realtime $USER`, then log in again; the `realtime` group comes from `realtime-privileges`.
 
@@ -286,7 +286,7 @@ There is no automated uninstaller. Use [Managed Files](#managed-files) as the ro
 1. **Unmask units** — `sudo systemctl unmask` all 11, listed in [Units](#units). Unmask the Avahi pair to restore mDNS.
 2. **Remove configs** — `sudo systemctl disable --now nftables` first, or its unit fails once the ruleset is gone. Then `sudo rm` the 11 system files and `rm` the 3 user files, and run `systemctl --user restart wireplumber.service`; step 3 reverts the 4 boot files.
 3. **Revert boot files and fstab** — restore `/boot/loader/loader.conf`, `/etc/kernel/cmdline`, `/etc/sdboot-manage.conf`, `/etc/mkinitcpio.conf`, and `/etc/fstab` from their matching `~/ry-install/backups/*.ry.bak` copies where present, then delete the backups; older deployments keep the copies beside each file.
-4. **Reverse packages** — optional: `sudo pacman -Syu --needed` the Remove list, `sudo pacman -Rns` the Install list except `pipewire-jack`, which `ffmpeg` needs as its JACK provider, and keep the Vulkan drivers; all three listed in [Packages](#packages).
+4. **Reverse packages** — optional: `sudo pacman -Syu --needed` the Remove list, `sudo pacman -Rsu --print` the Install list to preview, then `sudo pacman -Rnsu` the Install list; `-u` skips any member another package still requires, such as `pipewire-jack` for `ffmpeg` and `lm_sensors` for `mesa`. Keep the Vulkan drivers; all three lists are in [Packages](#packages).
 5. **Rebuild from the reverted files, then reboot** — `sudo mkinitcpio -P && sudo sdboot-manage gen && sudo bootctl --graceful update`, then `sudo systemctl reboot`.
 
 ## Contributing

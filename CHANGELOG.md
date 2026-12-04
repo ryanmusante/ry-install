@@ -3,16 +3,18 @@ Changes for ry-install
 
 Newest first. Versioning is MAJOR.MINOR.PATCH.
 
-7.306.0
+7.307.0
 -------
 
-  - readme: game-performance names tlpctl and its exit 1 without either
-    command; the per-game Proton cache is opt-in and has no size cap
-  - readme: PROTON_LOG=1 names the Wine, DXVK and vkd3d log values to set
-    per title, since the session turns those logs off
+  - readme: Quick Start clones to ~/src/ry-install, off the ~/ry-install
+    state tree; Uninstall uses pacman -Rnsu, as mesa needs lm_sensors
+  - readme: boot-failure recovery mounts the root and the ESP before
+    arch-chroot; the fstab power-loss note adds the 24 h lazytime lag
+  - readme: exit 3 names the fish 3.6 gate; TERM=dumb disables color;
+    Configuration names nftables.conf waiting on a reboot after -Syu
 
 
-7.260.0 - 7.305.0
+7.260.0 - 7.306.0
 -----------------
 
   - sysctl: 7.305.0 a missing sysctl(8) hints pacman -Syu procps-ng,

@@ -1,6 +1,6 @@
 # ry-install
 
-**Version 7.308.0** · [Changelog](CHANGELOG.md)
+**Version 7.309.0** · [Changelog](CHANGELOG.md)
 
 ry-install deploys a tuned CachyOS profile on the Beelink GTR9 Pro (Ryzen AI Max+ 395 / gfx1151 / Strix Halo). In one unattended, idempotent run, `ry-install.fish` renders 18 [Managed Files](#managed-files), installs and removes `pacman` packages, masks and enables systemd units, and rewrites the fstab. Verification ships separately as [ry-verify](https://github.com/ryanmusante/ry-verify).
 
@@ -23,12 +23,13 @@ A run that reaches Preflight closes with the Totals line and a verdict: `PASS` o
 
 | Requirement | Detail |
 |---|---|
-| OS | CachyOS (Arch-based), systemd 250 or newer, systemd-boot with BLS entries, the ESP mounted at `/boot` (no XBOOTLDR) |
+| OS | CachyOS (Arch-based) with `[multilib]` enabled (the default; `lib32-mesa` and `lib32-vulkan-radeon` need it), systemd 250 or newer, systemd-boot with BLS entries, the ESP mounted at `/boot` (no XBOOTLDR) |
 | Shell | fish 3.6 or newer, with its default `regex-easyesc` feature on |
 | Hardware | CPU matching `Ryzen AI Max` — on any other CPU the run exits `3` unless overridden via [Environment Overrides](#environment-overrides) |
 | BIOS | flat 85 W ceiling, `TjMax = 90 °C` — see [BIOS](#bios) |
 | Privileges | normal user with sudo rights; `sudo -v` cached before the run and re-armed every 30 s — when no credential is cached, the run prompts if stdin and stderr are both a TTY, and exits `3` if either is not, if the prompt fails, if no credential ends up cached (`timestamp_timeout=0`), or if the credential is tied to the parent process (`timestamp_type=ppid`); an `--install-file` of a user file needs no sudo |
 | Tools | GNU coreutils, `findmnt`, `awk`, `grep`, `find`, `cmp`, `curl`, `getent`, `pacman`, `mkinitcpio`, `sdboot-manage`, `bootctl`, `systemctl` |
+| Packages | `cpupower` and `bluez`, which CachyOS's installer selects by default and ry-install does not add, for `cpupower.service` and `bluetooth.service`; without one, its unit is skipped with a `WARN` |
 
 ## Usage
 
@@ -55,17 +56,17 @@ Each step gets one row in the run summary, with one of these results:
 | Code | Meaning |
 |---|---|
 | `0` | OK — success and `WARN`-only runs |
-| `1` | a failed install step, or `-h`/`-v` output that could not be written |
+| `1` | a failed install step, or `-h`/`-v` output lost to a full or broken stdout, or under fish 3 a closed one (fish 4 reopens a closed stdout on `/dev/null`) |
 | `2` | bad arguments, a non-absolute, unmanaged, or repeated `--install-file`, or root misuse |
-| `3` | a missing dependency; uncached sudo that no TTY prompt resolved, or a sudo credential tied to the parent process; a failed gate (root UUID, hardware, systemd, disk, ESP, pacman lock, network); a fish universal variable named like internal state; fish older than 3.6 or an unparsable fish version; fish's `regex-easyesc` feature turned off; failed config validation; an unusable HOME, `~/ry-install` tree, or `/tmp` |
+| `3` | a missing dependency; uncached sudo that no TTY prompt resolved, or a sudo credential tied to the parent process; a failed gate (root UUID, hardware, systemd, disk, ESP, pacman lock, network); a fish universal variable named like internal state; fish older than 3.6 or an unparsable fish version; fish's `regex-easyesc` feature turned off; failed config validation; an unusable HOME, `~/ry-install` tree (a lock directory or pidfile that cannot be created among them), or `/tmp` |
 | `4` | boot-critical — boot cascade or post-rebuild sanity failed, or an earlier package or boot-file failure blocked the rebuild; **do not reboot**, resolve first |
-| `5` | lock — another live instance holds the lock; a stale pidfile is reclaimed, an ambiguous one fails closed |
+| `5` | lock — another live instance holds or is reclaiming the lock; a stale pidfile, or the claim of a reclaimer that died, is reclaimed, an ambiguous one fails closed |
 
 ## Environment Overrides
 
 Skipping the hardware check is the risky override — a wrong-CPU deploy writes an incorrect kernel cmdline and initramfs `MODULES`.
 
-- `RY_RUN_TIMEOUT=<sec>` — per-command wall-clock cap; default `3600`, `0` disables; package, boot, and database commands get at least `7200`
+- `RY_RUN_TIMEOUT=<sec>` — per-command wall-clock cap; default `3600`, `0` disables; package, boot, and database commands get at least `7200`. At the cap a command gets `SIGTERM`, then `SIGKILL` 10 s later; `pacman` gets `SIGINT`, which lets it finish the package or hooks in progress and release `/var/lib/pacman/db.lck`; 600 s later `sudo` gets `SIGKILL`, which ends `pacman` too in a terminal session, while without one `pacman` keeps running. A `pacman -Syu` that fails while `db.lck` is held skips the `-Syyu` retry and fails the package step
 - `RY_INSTALL_SKIP_HARDWARE_CHECK=1` — warn and continue when the CPU model does not match `EXPECTED_CPU_MATCH` or cannot be read, instead of exiting `3`
 - `NO_COLOR` — disable colored output when set to a non-empty value ([no-color.org](https://no-color.org)); `TERM=dumb` disables color too
 
@@ -110,18 +111,18 @@ Files are listed in deploy order. System files land `0644` and user files `0600`
    2. resolved restart
    3. package removal — `PKGS_ADD` re-marked explicit first; held after an earlier package or boot-file failure
    4. mask — `ufw.service` only once the nftables default-deny is live, and a `SECURITY` `WARN` when it is already masked and nftables is down; a unit that masks but fails to stop is a `WARN`, and the next full run stops it
-   5. enable — a unit not installed, or one that enables but fails to start, is a `WARN`; `NetworkManager.service` keeps its package preset and is started when it is not running
+   5. enable — a unit not installed, or one that enables but fails to start, is a `WARN`; an already-enabled `NetworkManager.service` (the CachyOS installer enables it) is left as is and started when it is not running
    6. regulatory domain
 5. **Boot** — `mkinitcpio -P`, `sdboot-manage gen`, `bootctl --graceful update`, boot sanity: non-empty kernel and initramfs images, and every `linux` entry's kernel and `initrd` present as non-empty files inside `$BOOT`.
 6. **Finalize** — user `daemon-reload` + PowerDevil re-apply, WirePlumber restart, `paccache -rk2`/`-ruk0`, NetworkManager restart. `~/ry-install/pending-apply` records what a run still owes: the restarts of a run that stops before Finalize, a NetworkManager restart deferred while Wi-Fi carries the default route, and an `--install-file` systemd-resolved, NetworkManager, or WirePlumber restart or PowerDevil re-apply that fails or finds no user bus. The next full run applies them unless a reboot already has, and defers the NetworkManager restart again while Wi-Fi still carries the route.
 
 ## Safety and Reliability
 
-**Atomic writes** — temp file, validated where a validator exists (`nft -c`), then `mv -T`; for the 4 boot files, a post-write mismatch, or an installed copy that cannot be read back with sudo cached, restores the backup this run took.
+**Atomic writes** — temp file, validated where a validator exists (`nft -c`), flushed to disk (`sync`), then `mv -T` and a flush of its directory, as are the backup copies and the fstab and `mkinitcpio.conf` rewrites; for the 4 boot files, a post-write mismatch, or an installed copy that cannot be read back with sudo cached, restores the backup this run took.
 
 **Symlinked destinations** — a managed path that is a symlink is replaced with a regular file at the managed mode.
 
-**Backups** — a `.ry.bak` copy lands in `~/ry-install/backups/` under a slash-encoded name (`/etc/fstab` → `_etc_fstab.ry.bak`) each time a run rewrites one of the 4 boot files or the fstab, replacing the previous copy; a copy that fails prints a `WARN`, and the rewrite proceeds.
+**Backups** — a `.ry.bak` copy lands in `~/ry-install/backups/` under a slash-encoded name (`/etc/fstab` → `_etc_fstab.ry.bak`) each time a run rewrites one of the 4 boot files or the fstab, replacing the previous copy; a `.ry.bak` copy that fails prints a `WARN`, and the rewrite proceeds. The first rewrite also keeps a `.ry.orig` copy, which no later run replaces: the file as it stood before ry-install first rewrote it, taken from the oldest non-empty copy there is — a `.ry.orig` beside the file from releases before 7.176.0, a `.ry.bak` beside it from releases before 7.174.0, an earlier `.ry.bak` in `~/ry-install/backups/` — else from the file. A boot file that did not exist before ry-install gets an empty `.ry.absent` marker there instead, and never a `.ry.orig`.
 
 **fstab rewrite** — ext4 rows get `noatime,lazytime,commit=10` in column 4, replacing `defaults`, `relatime`, `atime`, `strictatime`, `nolazytime`, and every existing `commit=`; every other row is byte-preserved. An ext4 row with fewer than 4 fields, or whose column 4 is all digits (options column missing), is left untouched and turns the `Services: fstab options` summary row `WARN`. A power loss can discard up to 10 s of metadata changes, and `lazytime` can leave timestamp-only updates up to 24 h behind on disk.
 
@@ -130,7 +131,7 @@ Files are listed in deploy order. System files land `0644` and user files `0600`
 > [!CAUTION]
 > `ry-install.fish` and `ry-verify.fish` carry their shared tunables verbatim and ship in lockstep; clone both repos at the same version. A version mismatch leaves `ry-verify.fish` checking values `ry-install.fish` no longer deploys.
 
-All tunables are `set -g` globals; after editing both scripts, re-run or `--install-file` the affected file.
+All tunables are `set -g` globals; after editing both scripts, re-run or `--install-file` the affected file. `KERNEL_PARAMS` lands in two files, `/etc/kernel/cmdline` and `LINUX_OPTIONS` in `/etc/sdboot-manage.conf`; systemd-boot-manager 21 builds the boot entries' options from the second alone (22 and later from the first, see [Tuning Notes](#tuning-notes)), so `--install-file` both, or re-run.
 
 Both scripts pin each shared array's length in `_ir_validate_counts` as a drift tripwire; `KERNEL_PARAMS:15` is one. The accepted-value sets `_RY_DPM_LEVELS`, `_RY_EPP_LEVELS`, and `_RY_BLUEZ_ROLES` carry no pin, and an array only one script carries, such as `_RY_PKG_MANAGED_SERVICES` here, is pinned in that script alone. Adding or dropping an element also means updating that `NAME:<n>` in each script that pins it; otherwise that script refuses to run with `NAME count drift` and exits `3`. Update any count this README quotes too, such as the 15 kernel tokens in [Managed Files](#managed-files).
 
@@ -165,7 +166,7 @@ Both scripts pin each shared array's length in `_ir_validate_counts` as a drift 
 
 ### Initramfs
 
-`HOOKS` order is an invariant: `base` first, `fsck` last, no duplicates, and `systemd` before `autodetect`, `keyboard`, and `sd-vconsole`; `autodetect` before `microcode` and `modconf`; `keyboard` before `sd-vconsole`; `modconf` before `kms`; `block` before `filesystems`. The order is checked, with hook and module presence, before `mkinitcpio.conf` is deployed and by an `--install-file` of `mkinitcpio.conf` or `sdboot-manage.conf`, which also runs the preflight disk-space gate.
+`HOOKS` order is an invariant: `base` first, `fsck` last, no duplicates, and `systemd` before `autodetect`, `keyboard`, and `sd-vconsole`; `autodetect` before `microcode` and `modconf`; `keyboard` before `sd-vconsole`; `modconf` before `kms`; `block` before `filesystems`. The order is checked, with hook and module presence, before `mkinitcpio.conf` is deployed and by an `--install-file` of `mkinitcpio.conf`, which also runs the preflight disk-space gate. An `--install-file` of `sdboot-manage.conf` runs `sdboot-manage gen` and `bootctl update`, as one of `loader.conf` does, and neither check.
 
 - `MKINITCPIO_MODULES` = `amdgpu` → `MODULES=()`
 - `MKINITCPIO_HOOKS` = `base`, `systemd`, `autodetect`, `microcode`, `modconf`, `kms`, `keyboard`, `sd-vconsole`, `block`, `filesystems`, `fsck` → `HOOKS=()`
@@ -285,7 +286,7 @@ There is no automated uninstaller. Use [Managed Files](#managed-files) as the ro
 
 1. **Unmask units** — `sudo systemctl unmask` all 11, listed in [Units](#units). Unmask the Avahi pair to restore mDNS.
 2. **Remove configs** — `sudo systemctl disable --now nftables` first, or its unit fails once the ruleset is gone. Then `sudo rm` the 11 system files and `rm` the 3 user files, and run `systemctl --user restart wireplumber.service`; step 3 reverts the 4 boot files.
-3. **Revert boot files and fstab** — restore `/boot/loader/loader.conf`, `/etc/kernel/cmdline`, `/etc/sdboot-manage.conf`, `/etc/mkinitcpio.conf`, and `/etc/fstab` from their matching `~/ry-install/backups/*.ry.bak` copies where present, then delete the backups; older deployments keep the copies beside each file.
+3. **Revert boot files and fstab** — restore `/boot/loader/loader.conf`, `/etc/kernel/cmdline`, `/etc/sdboot-manage.conf`, `/etc/mkinitcpio.conf`, and `/etc/fstab` from their matching `~/ry-install/backups/*.ry.orig` copies, else `*.ry.bak`, where present, and `sudo rm` each one whose name there has a `.ry.absent` marker instead (it did not exist before ry-install), then delete the backups; older deployments keep the copies beside each file. On a deployment from before 7.309.0, a boot file ry-install created has no marker, and its `.ry.orig` holds ry-install's own content: remove such a file (typically `/etc/kernel/cmdline`) rather than restore it.
 4. **Reverse packages** — optional: `sudo pacman -Syu --needed` the Remove list, `sudo pacman -Rsu --print` the Install list to preview, then `sudo pacman -Rnsu` the Install list; `-u` skips any member another package still requires, such as `pipewire-jack` for `ffmpeg` and `lm_sensors` for `mesa`. Keep the Vulkan drivers; all three lists are in [Packages](#packages).
 5. **Rebuild from the reverted files, then reboot** — `sudo mkinitcpio -P && sudo sdboot-manage gen && sudo bootctl --graceful update`, then `sudo systemctl reboot`.
 

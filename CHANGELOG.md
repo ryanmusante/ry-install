@@ -1,10 +1,67 @@
 Changes for ry-install
 ======================
 
-Newest first. Versioning is MAJOR.MINOR.PATCH.
+Newest first. Versioning is MAJOR.MINOR.PATCH. There is no entry for 7.253
+or for 7.259.
 
-7.308.0
--------
+7.309.0 (2026-12-05)
+--------------------
+
+  - configuration: an atomic write flushes its temp file before the rename
+    and the directory after it, as the backups and the fstab and
+    mkinitcpio.conf rewrites do; a failed temp-file flush fails the write,
+    a failed directory flush is logged; sync(1) joins the dependency check
+  - packages: a timed-out pacman gets SIGINT, which ends the package or
+    hook in progress and releases /var/lib/pacman/db.lck, and sudo gets
+    SIGKILL 600 s later; other commands get SIGTERM and 10 s
+  - packages: a -Syu that fails or times out with db.lck held skips the
+    -Syyu retry and says so; the retry's warning and errors name a timeout
+  - cli: --help says -h and -v exit 1 when stdout is full or broken, or
+    closed under fish 3, as fish 4 reopens a closed one on /dev/null; its
+    Files lines name the .ry.orig copy and the .ry.absent marker
+  - lock: a .claim left by a reclaimer killed mid-reclaim is superseded,
+    under a name taken from the dead claimant, up to 8 deep; it wedged the
+    lock for every later run, across reboots
+  - lock: a full disk, inode, quota or permission failure creating the
+    lock or a reclaim's claim exits 3, as an unusable ~/ry-install tree
+    does, not 5 as another instance
+  - backup: the first rewrite of a file keeps a write-once .ry.orig in
+    ~/ry-install/backups beside the rolling .ry.bak, from the oldest
+    non-empty copy there is (a .ry.orig or .ry.bak beside the file, from
+    before 7.176.0 or 7.174.0, then an earlier .ry.bak) or the file; the
+    README uninstall restores it
+  - backup: a boot file absent before its first write gets an empty
+    .ry.absent marker and no .ry.orig; the README uninstall removes it
+  - backup: a .ry.bak or .ry.orig copy is written whole or not at all; a
+    copy cut short by a full disk replaced the one before it
+  - services: an already-enabled NetworkManager.service reads "already
+    enabled (left as is)", not "(package preset)": the CachyOS installer
+    enables it, no systemd preset does
+  - install-file: /etc/sdboot-manage.conf runs sdboot-manage gen and
+    bootctl update, as loader.conf does: no mkinitcpio -P, HOOKS and
+    MODULES checks or disk-space gate
+  - install-file: /etc/kernel/cmdline notes that systemd-boot-manager
+    before 22 builds the entries' options from LINUX_OPTIONS in
+    /etc/sdboot-manage.conf
+  - install-file: an nftables or cpupower restart of a unit not enabled
+    WARNs that it lasts until reboot; a masked nftables' retry hint
+    unmasks it
+  - logging: a logged command line redacts the temp file names in it; it
+    redacted none
+  - logging: new BACKUP_ORIG_CREATED, BACKUP_ORIG_FAIL,
+    BACKUP_ABSENT_MARKED, BACKUP_ABSENT_FAIL, FSYNC_DIR_FAIL,
+    LOCK_CLAIM_CREATE_FAIL, LOCK_RECLAIM_RETRY, POST_CPUPOWER_NOT_ENABLED
+    and POST_NFT_NOT_ENABLED keys; TIMEOUT_TERM names the signal
+  - readme: Requirements name cpupower, bluez and [multilib]; the exit
+    codes, timeout, atomic writes, backups, enable step, uninstall,
+    install-file and KERNEL_PARAMS notes follow these changes
+  - changelog: dates its two newest entries, names the versions with no
+    entry, and adds the 7.307.0 README clone path
+  - license: SPDX and copyright lines head the script
+
+
+7.308.0 (2026-12-03)
+--------------------
 
   - changelog: versions with ry-verify 7.308.0; this script is unchanged
 
@@ -53,6 +110,7 @@ Newest first. Versioning is MAJOR.MINOR.PATCH.
     directory and temp file; the timeout clamp WARN prints its value bare
   - consistency: 7.304.0 the time-sync WARN and root-UUID generator error
     drop e.g.
+  - readme: 7.307.0 Quick Start clones into ~/src/ry-install
 
 
 7.256.0 - 7.258.0

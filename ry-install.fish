@@ -1,9 +1,11 @@
 #!/usr/bin/env fish
-# ry-install v7.308.0 (2026-12-03) — CachyOS config manager for the Beelink GTR9 Pro (gfx1151)
+# ry-install v7.309.0 (2026-12-05) — CachyOS config manager for the Beelink GTR9 Pro (gfx1151)
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Ryan Musante
 if begin; set -lx LC_ALL C; status filename | string match -qr -- '^(-|Standard input|/dev/(stdin|fd/0)|/proc/self/fd/0)$'; or status stack-trace | string match -q -- '*from sourcing*'; end; echo "[ERR] ry-install: must be run as a file, not sourced or piped (use ./ry-install.fish)" >&2; return 1; end
 
 # ── HEADER: VERSION + EXIT CODES + PROFILE CONSTANTS ──
-set -g VERSION "7.308.0"; set -g EXIT_OK 0; set -g EXIT_FAIL 1; set -g EXIT_USAGE 2; set -g EXIT_PREFLIGHT 3; set -g EXIT_BOOT_CRIT 4; set -g EXIT_LOCK 5
+set -g VERSION "7.309.0"; set -g EXIT_OK 0; set -g EXIT_FAIL 1; set -g EXIT_USAGE 2; set -g EXIT_PREFLIGHT 3; set -g EXIT_BOOT_CRIT 4; set -g EXIT_LOCK 5
 set -g EXIT_GEN_NOFN 11; set -g EXIT_GEN_NOUUID 12; set -g EXIT_GEN_SYSCTL 13; set -g EXIT_GEN_ENVD 14 # internal gen-fail sentinels (fn return only)
 set -g EXIT_AS_MISUSE 250; set -g EXIT_RUN_TMPFAIL 251; set -g EXIT_RUN_MISUSE 255 # internal sentinels (fn return only)
 status job-control none; set -g IFS \n\ \t; set -g fish_read_limit 1073741824 # config.fish job control, IFS or read limit would steer this run
@@ -49,7 +51,8 @@ function _ry_show_help --description "Display usage information and available op
         "" \
         "Exit codes:" \
         "  0 OK · 1 install failure · 2 usage · 3 preflight · 4 boot-critical · 5 lock" \
-        "  Signals exit 128+N; -h and -v exit 1 when stdout cannot be written" \
+        "  Signals exit 128+N; -h and -v exit 1 when stdout is full or broken," \
+        "  or closed under fish 3 (fish 4 reopens a closed stdout on /dev/null)" \
         "" \
         "Environment (details in README.md):" \
         "  RY_RUN_TIMEOUT=<sec>" \
@@ -63,7 +66,8 @@ function _ry_show_help --description "Display usage information and available op
         "" \
         "Files:" \
         "  Log      ~/ry-install/logs/YYYY-MM-DD/MODE-YYYYMMDD-HHMMSS±ZZZZ-PID.jsonl" \
-        "  Backups  ~/ry-install/backups/<slash-encoded path>.ry.bak" \
+        "  Backups  ~/ry-install/backups/<slash-encoded path>.ry.bak (latest)," \
+        "           .ry.orig (first), .ry.absent (no file before ry-install)" \
         ""
 end
 
@@ -292,9 +296,9 @@ function _lock_owned --description "True while this run holds the lock and LOCK_
     set -q _RY_HOLDS_LOCK; and set -q _RY_LOCK_REC; and test -n "$LOCK_FILE"; or return 1
     set -l _lp (command cat -- "$LOCK_FILE" 2>/dev/null | string trim --); test "$_lp" = "$_RY_LOCK_REC"
 end
-function _lock_unclaim --description "Drop this run's reclaim claim (only while .claim still names this run)"
+function _lock_unclaim --description "Drop this run's reclaim claim (only while the claim still names this run)"
     set -q _RY_LOCK_CLAIM; or return 0
-    set -l _cl (command readlink -- "$LOCK_DIR/.claim" 2>/dev/null); test "$_cl" = "$_RY_LOCK_REC"; and for _try in 1 2 3 4 5; command rm -f -- "$LOCK_DIR/.claim" 2>/dev/null; test $status -lt 128; and break; end # a signal-killed rm is redone
+    set -l _cl (command readlink -- "$_RY_LOCK_CLAIM" 2>/dev/null); test "$_cl" = "$_RY_LOCK_REC"; and for _try in 1 2 3 4 5; command rm -f -- "$_RY_LOCK_CLAIM" 2>/dev/null; test $status -lt 128; and break; end # a signal-killed rm is redone
     set --erase _RY_LOCK_CLAIM # erased last: a signal mid-unclaim redoes it
 end
 function _acquire_lock_fresh --description "Try fresh atomic-mkdir lock"
@@ -305,17 +309,17 @@ function _acquire_lock_fresh --description "Try fresh atomic-mkdir lock"
     set -g umask $_prev_umask
     if test "$_mk_rc" -ne 0
         set --erase _RY_LOCK_DIR_OWNED; test -d "$LOCK_DIR"; or test -L "$LOCK_DIR"; and return 2 # a symlink, even dangling, meets the symlink refusal
-        _log "LOCK_MKDIR_FAIL: $LOCK_DIR rc=$_mk_rc"; echo "[ERR] Cannot create lock directory: $LOCK_DIR (mkdir rc=$_mk_rc)" >&2; return 1
+        _log "LOCK_MKDIR_FAIL: $LOCK_DIR rc=$_mk_rc"; echo "[ERR] Cannot create lock directory: $LOCK_DIR (mkdir rc=$_mk_rc)" >&2; return 3
     end
     command chmod -- 00700 "$LOCK_DIR" 2>/dev/null # 5 digits: GNU chmod keeps a dir's setgid on '700'
     set -l _pid_tmp (command mktemp -p "$LOCK_DIR" .pid.XXXXXX 2>/dev/null)
     if test -z "$_pid_tmp"; or not printf '%s\n' "$_RY_LOCK_REC" >"$_pid_tmp" 2>/dev/null
         test -n "$_pid_tmp"; and command rm -f -- "$_pid_tmp" 2>/dev/null; command rmdir -- "$LOCK_DIR" 2>/dev/null; set --erase _RY_LOCK_DIR_OWNED _RY_LOCK_MKDIR_OK
-        _log "LOCK_PIDFILE_WRITE_FAIL: $LOCK_FILE"; echo "[ERR] Failed to write lock pidfile: $LOCK_FILE" >&2; return 1
+        _log "LOCK_PIDFILE_WRITE_FAIL: $LOCK_FILE"; echo "[ERR] Failed to write lock pidfile: $LOCK_FILE" >&2; return 3
     end
     if not command ln -T -- "$_pid_tmp" "$LOCK_FILE" 2>/dev/null # link(2) never replaces: only one of two writers installs a pidfile
         command rm -f -- "$_pid_tmp" 2>/dev/null; command rmdir -- "$LOCK_DIR" 2>/dev/null; set --erase _RY_LOCK_DIR_OWNED _RY_LOCK_MKDIR_OK
-        _log "LOCK_PIDFILE_INSTALL_FAIL: $LOCK_FILE"; echo "[ERR] Failed to install lock pidfile: $LOCK_FILE" >&2; return 1
+        _log "LOCK_PIDFILE_INSTALL_FAIL: $LOCK_FILE"; echo "[ERR] Failed to install lock pidfile: $LOCK_FILE" >&2; return 3
     end
     command rm -f -- "$_pid_tmp" 2>/dev/null; command chmod -- 600 "$LOCK_FILE" 2>/dev/null
     set -l _own_pid (command cat -- "$LOCK_FILE" 2>/dev/null | string trim --) # read-back belt
@@ -356,30 +360,51 @@ function _acquire_lock --description "Acquire instance lock"
     set -g _RY_LOCK_REC (string join ' ' -- $fish_pid (_lock_ident $fish_pid)) # pid + boot_id:starttime: a reused PID never reads as the holder
     set -l _lk_um 022; set -q umask; and set _lk_um $umask; set -g umask 0077; command mkdir -p -- (command dirname -- "$LOCK_DIR") 2>/dev/null; set -g umask $_lk_um # state dir is 0700 by contract
     _acquire_lock_fresh; set -l _fresh_rc $status; test "$_fresh_rc" -eq 0; and return 0
-    test "$_fresh_rc" -ne 2; and return 1
+    test "$_fresh_rc" -ne 2; and return $_fresh_rc
     for _reclaim_attempt in 1 2 3 # bounded stale-reclaim
         set -l _rec (command cat -- "$LOCK_FILE" 2>/dev/null | string trim --)
         if not string match -qr '^[1-9]\d*( \S+)?$' -- "$_rec" # no PID record: settle then re-check
             command sleep 0.2 </dev/null 2>/dev/null; set _rec (command cat -- "$LOCK_FILE" 2>/dev/null | string trim --)
         end
-        if test -z "$_rec"; and not test -e "$LOCK_DIR"; and not test -L "$LOCK_DIR"; _acquire_lock_fresh; set -l _g_rc $status; test "$_g_rc" -eq 0; and return 0; test "$_g_rc" -eq 2; and continue; return 1; end # holder released mid-pass: retry the mkdir
+        if test -z "$_rec"; and not test -e "$LOCK_DIR"; and not test -L "$LOCK_DIR"; _acquire_lock_fresh; set -l _g_rc $status; test "$_g_rc" -eq 0; and return 0; test "$_g_rc" -eq 2; and continue; return $_g_rc; end # holder released mid-pass: retry the mkdir
         if test -L "$LOCK_DIR"; _log "LOCK_RECLAIM_REFUSED: $LOCK_DIR is a symlink"; echo "[ERR] Lock directory is a symlink — refusing to reclaim: $LOCK_DIR" >&2; return 1; end # before the pidfile is judged
         _al_reclaimable "$_rec" $_reclaim_attempt; or return 1
         set -l _recheck (command cat -- "$LOCK_FILE" 2>/dev/null | string trim --) # re-read right before the claim
-        if test -z "$_recheck"; and not test -e "$LOCK_DIR"; and not test -L "$LOCK_DIR"; _acquire_lock_fresh; set -l _g_rc $status; test "$_g_rc" -eq 0; and return 0; test "$_g_rc" -eq 2; and continue; return 1; end # holder released mid-pass: retry the mkdir
+        if test -z "$_recheck"; and not test -e "$LOCK_DIR"; and not test -L "$LOCK_DIR"; _acquire_lock_fresh; set -l _g_rc $status; test "$_g_rc" -eq 0; and return 0; test "$_g_rc" -eq 2; and continue; return $_g_rc; end # holder released mid-pass: retry the mkdir
         if test "$_recheck" != "$_rec"; _log "LOCK_RECLAIM_ABORT: pidfile changed mid-pass ('$_rec' → '$_recheck') — another instance active"; echo "[ERR] Lock pidfile changed mid-reclaim — another instance active: $LOCK_DIR" >&2; return 1; end
         set -l _grave "$LOCK_DIR.reap.$fish_pid"; command rm -rf --preserve-root -- "$_grave" 2>/dev/null # private name the claimed dir is renamed to
-        set -g _RY_LOCK_CLAIM true # before ln: a signal right after it still drops the claim
-        if not command ln -sT -- "$_RY_LOCK_REC" "$LOCK_DIR/.claim" 2>/dev/null # symlink(2) is exclusive: one reclaimer per lock dir
-            set --erase _RY_LOCK_CLAIM
-            _log "LOCK_RECLAIM_ABORT: $LOCK_DIR/.claim exists or dir gone — another instance is reclaiming"; echo "[ERR] Another instance is reclaiming the lock: $LOCK_DIR (if none is running: rm -rf --preserve-root -- "(string escape -- "$LOCK_DIR")")" >&2; return 1
+        set -l _cn "$LOCK_DIR/.claim"; set -g _RY_LOCK_CLAIM "$_cn" # before ln: a signal right after it still drops the claim
+        set -l _hops 0; set -l _lnerr; set -l _claim abort
+        while true
+            set _lnerr (command env LC_ALL=C ln -sT -- "$_RY_LOCK_REC" "$_cn" 2>&1); and begin; set _claim ok; break; end # symlink(2) is exclusive: one reclaimer per claim name
+            if string match -q -- '*File exists*' $_lnerr # a claimant killed mid-reclaim: supersede it under a name only one peer can take
+                set -l _cl (command readlink -- "$_cn" 2>/dev/null)
+                if test -n "$_cl"; and test $_hops -lt 8; and _al_reclaimable "$_cl" $_reclaim_attempt 2>/dev/null
+                    set _hops (math $_hops + 1); set _cn "$LOCK_DIR/.claim.over."(string replace -ra -- '[^0-9a-z:-]' _ "$_cl"); set -g _RY_LOCK_CLAIM "$_cn"; continue # named after the dead claimant: peers converge on it, and it never grows
+                end
+            else if string match -q -- '*No such file or directory*' $_lnerr
+                set _claim gone # a peer finished the reclaim and moved the dir away
+            else
+                set _claim fail # disk full, inodes, quota, read-only or permissions: no peer holds the claim
+            end
+            break
+        end
+        switch $_claim
+            case gone
+                set --erase _RY_LOCK_CLAIM; _log "LOCK_RECLAIM_RETRY: $LOCK_DIR gone mid-claim (a peer reclaimed it)"; continue
+            case fail
+                set --erase _RY_LOCK_CLAIM; set -l _why (string replace -r -- '^.*: ' '' $_lnerr[-1])
+                _log "LOCK_CLAIM_CREATE_FAIL: $_cn ($_why)"; echo "[ERR] Cannot create the lock claim: $_cn ($_why)" >&2; return 3
+            case abort
+                set --erase _RY_LOCK_CLAIM
+                _log "LOCK_RECLAIM_ABORT: $_cn held — another instance is reclaiming"; echo "[ERR] Another instance is reclaiming the lock: $LOCK_DIR (if none is running: rm -rf --preserve-root -- "(string escape -- "$LOCK_DIR")")" >&2; return 1
         end
         set -l _crec (command cat -- "$LOCK_FILE" 2>/dev/null | string trim --) # the claim may have landed in a peer's fresh dir
         if test "$_crec" != "$_rec"; _lock_unclaim; _log "LOCK_RECLAIM_ABORT: pidfile changed mid-pass ('$_rec' → '$_crec') — another instance active"; echo "[ERR] Lock pidfile changed mid-reclaim — another instance active: $LOCK_DIR" >&2; return 1; end
         if not command mv -T -- "$LOCK_DIR" "$_grave" 2>/dev/null; _lock_unclaim; _log "LOCK_RECLAIM_ABORT: cannot move claimed $LOCK_DIR aside"; echo "[ERR] Cannot move the stale lock aside: $LOCK_DIR" >&2; return 1; end
         set --erase _RY_LOCK_CLAIM; command rm -rf --preserve-root -- "$_grave" 2>/dev/null # one rename takes .claim and pid away together
         _acquire_lock_fresh; set -l _re_rc $status; test "$_re_rc" -eq 0; and return 0
-        test "$_re_rc" -eq 2; or return 1
+        test "$_re_rc" -eq 2; or return $_re_rc
     end
     _log "LOCK_RECLAIM_EXHAUSTED: dir=$LOCK_DIR attempts=3"; echo "[ERR] Cannot acquire lock after 3 reclaim attempts: $LOCK_DIR" >&2; return 1
 end
@@ -1369,7 +1394,7 @@ function _run_emit_stream --argument-names label_tag tmpfile ret cap --descripti
         end
     end
 end
-function _run_redact_cmd --description "_run sub: Logged cmd string with /tmp/ry-* redacted"; string replace -ar -- '/tmp/ry-[A-Za-z0-9_.-]+' '/tmp/ry-[REDACTED]' (string join -- " " $argv); end
+function _run_redact_cmd --description "_run sub: Logged cmd string with its temp-file names redacted"; string replace -ar -- '(/tmp/ry-|/\.ry-install\.|/ry-install\.mki-snap\.)[A-Za-z0-9_.-]+' '$1[REDACTED]' (string join -- " " $argv); end # /etc/.ry-install.* and kin: mktemp beside the destination
 function _run_effective_timeout --description "_run sub: Resolve timeout; long-running pkg/boot/db ops get a floor, not the short default" # 0 = user disabled
     set -l _t (_run_resolve_timeout); set -l _effective_cmd $argv[1]
     if test "$_effective_cmd" = sudo
@@ -1384,6 +1409,7 @@ function _run_effective_timeout --description "_run sub: Resolve timeout; long-r
         end
     end
     set _effective_cmd (string replace -r -- '.*/' '' "$_effective_cmd") # by name: command -v adds only the directory
+    set -g _RY_RUN_TIMEOUT_SIG TERM 10; test "$_effective_cmd" = pacman; and set -g _RY_RUN_TIMEOUT_SIG INT 600 # signal, then seconds to SIGKILL: on INT pacman ends the package or hooks in progress and unlocks db.lck; TERM kills it holding the lock
     if contains -- "$_effective_cmd" pacman mkinitcpio sdboot-manage bootctl paccache updatedb pkgfile
         if test "$_t" -eq 0 2>/dev/null; echo 0; return 0; end # RY_RUN_TIMEOUT=0 opt-out: honor it, emit 0
         if test "$_t" -lt "$_RY_LONGOP_FLOOR" 2>/dev/null # raise a shorter timeout to the long-op floor (0 opt-out kept above)
@@ -1396,7 +1422,7 @@ end
 
 # ── COMMAND RUNNER: _run ENTRY (CAPTURE + TIMEOUT DISPATCH; RC PASSTHROUGH) ──
 function _run --description "Execute a command with logging, stdout/stderr capture, and timeout enforcement"
-    set -g _RY_RUN_ERR_CAP; set -g _RY_RUN_OUT_CAP # per call, before any early return: no reader sees a stale capture
+    set -g _RY_RUN_ERR_CAP; set -g _RY_RUN_OUT_CAP; set -g _RY_RUN_TIMED_OUT # per call, before any early return: no reader sees a stale capture
     if test (count $argv) -eq 0; _log "BUG: _run called with no arguments"; return $EXIT_RUN_MISUSE; end
     if string match -q -- '-*' "$argv[1]"; _log "BUG: _run called with dash-prefixed argv[1]='$argv[1]' — refusing to run it"; return $EXIT_RUN_MISUSE; end
     set -l log_cmd (_run_redact_cmd $argv); _log "RUN: $log_cmd"; set -l _run_dir (command mktemp -d -p (_tmp_dir) "ry-run.$fish_pid.XXXXXX" 2>/dev/null)
@@ -1408,7 +1434,7 @@ function _run --description "Execute a command with logging, stdout/stderr captu
     end
     set -l stderr_tmp "$_run_dir/stderr"; set -l stdout_tmp "$_run_dir/stdout"; set -l _run_timeout (_run_effective_timeout $argv); set -l _t0 (_progress_now)
     if test "$_run_timeout" -gt 0 2>/dev/null
-        command timeout --foreground --kill-after=10 "$_run_timeout" $argv </dev/null >"$stdout_tmp" 2>"$stderr_tmp" # SIGKILL 10s post-TERM
+        command timeout --foreground --signal=$_RY_RUN_TIMEOUT_SIG[1] --kill-after=$_RY_RUN_TIMEOUT_SIG[2] "$_run_timeout" $argv </dev/null >"$stdout_tmp" 2>"$stderr_tmp" # SIGKILL after the grace
     else
         command $argv </dev/null >"$stdout_tmp" 2>"$stderr_tmp"
     end
@@ -1416,9 +1442,9 @@ function _run --description "Execute a command with logging, stdout/stderr captu
     _rm_tmp "$_run_dir" false
     if test "$_run_timeout" -gt 0 2>/dev/null; and test -n "$_t0"; and test -n "$_t1"; and test (math $_t1 - $_t0) -ge "$_run_timeout" # monotonic; rc alone misreads a child's own 124 or 137
         if test "$ret" -eq 124
-            _log "TIMEOUT_TERM: timeout="$_run_timeout"s cmd=$log_cmd"
+            _log "TIMEOUT_TERM: timeout="$_run_timeout"s sig=$_RY_RUN_TIMEOUT_SIG[1] cmd=$log_cmd"; set -g _RY_RUN_TIMED_OUT $_run_timeout
         else if test "$ret" -eq 137
-            _log "TIMEOUT_KILL: timeout="$_run_timeout"s cmd=$log_cmd (SIGKILL after 10s grace)"
+            _log "TIMEOUT_KILL: timeout="$_run_timeout"s cmd=$log_cmd (SIGKILL after $_RY_RUN_TIMEOUT_SIG[2]""s grace)"; set -g _RY_RUN_TIMED_OUT $_run_timeout
         end
     end
     _log "EXIT: $ret cmd=$log_cmd"; return $ret
@@ -1427,7 +1453,7 @@ end
 # ── PREFLIGHT GATES: DEPS + SYSTEMD FLOOR + NETWORK + TIME SYNC + DISK ──
 function _ry_check_deps --description "Verify required commands, GNU df --output, and the systemd 250 floor"
     _log "DEPS_CHECK_START"; set -l missing
-    for cmd in pacman systemctl mkinitcpio sdboot-manage bootctl findmnt sha256sum timeout mktemp awk grep curl getent id sudo head df mv tee stat find cp chmod chown install cat rm date wc tail basename dirname mkdir rmdir touch env sleep cmp ln readlink uname
+    for cmd in pacman systemctl mkinitcpio sdboot-manage bootctl findmnt sha256sum timeout mktemp awk grep curl getent id sudo head df mv sync tee stat find cp chmod chown install cat rm date wc tail basename dirname mkdir rmdir touch env sleep cmp ln readlink uname
         command -q $cmd; or set -a missing $cmd
     end
     if test (count $missing) -gt 0; _err "Missing required commands: $missing"; _log "DEPS_CHECK_FAIL: missing=$missing"; return 1; end
@@ -1851,31 +1877,56 @@ function _ry_mode_repair --argument-names dst use_sudo perms --description "_ry_
         _warn_loud "  $dst: mode $cur differs from $perms and $_why — repair by hand"; _log "$_key: dst=$dst from=$cur to=$perms"
     end
 end
-function _awf_finalize_mv --argument-names dst tmpfile use_sudo perms --description "_atomic_write_file sub: Run chmod + sudo cache check + atomic mv"
+function _awf_finalize_mv --argument-names dst tmpfile use_sudo perms --description "_atomic_write_file sub: Run chmod + sudo cache check + flush + atomic mv + directory flush"
     set -l _sp; test "$use_sudo" = true; and set _sp sudo -n
     if not _run $_sp chmod -- $perms "$tmpfile"
         set -l _why ""; _sudo_refused; and set _why " — sudo cache lapsed" # sudo refused it
         _fail "→ $dst (chmod failed$_why)"; return 1
     end
     if test "$use_sudo" = true; and not sudo -n true 2>/dev/null; _fail "→ $dst (sudo cache lapsed before atomic mv — aborting)"; return 1; end
+    if not _run $_sp sync -- "$tmpfile" # the bytes on disk before the rename names them: vfat ($BOOT) keeps no journal
+        set -l _why ""; _sudo_refused; and set _why " — sudo cache lapsed" # sudo refused it
+        _fail "→ $dst (flush before the atomic move failed$_why)"; return 1
+    end
     if not _run $_sp mv -T -- "$tmpfile" "$dst"
         set -l _why ""; _sudo_refused; and set _why " — sudo cache lapsed" # sudo refused it
         _fail "→ $dst (atomic move failed$_why)"; return 1
     end
+    _run $_sp sync -- (command dirname -- "$dst"); or _log "FSYNC_DIR_FAIL: $dst" # the rename itself on disk; the file is in place either way
     return 0
 end
 
 # ── ATOMIC FILE INSTALL: BACKUP + POST-WRITE VERIFY/RESTORE + CONTENT PREVALIDATE ──
+function _awf_copy_whole --argument-names use_sudo src dst --description "_awf_make_backup sub: Copy src to dst whole or not at all (a temp name, then a rename)"
+    set -l _sp; test "$use_sudo" = true; and set _sp sudo -n
+    set -l _tmp "$dst.$fish_pid.part"; _track_tmpfile "$_tmp" # a signal between the copy and the rename: the sweep removes it
+    if _run $_sp cp -p -T --remove-destination -- "$src" "$_tmp"; and _run $_sp sync -- "$_tmp"; and _run $_sp mv -T -- "$_tmp" "$dst" # -T + unlink + O_EXCL create, flush, then rename(2): never writes through a symlink or leaves a cut-short copy
+        _untrack_tmpfile "$_tmp"; _run $_sp sync -- (command dirname -- "$dst"); or _log "FSYNC_DIR_FAIL: $dst"; return 0 # a write-once .ry.orig a crash emptied would stay empty
+    end
+    _rm_tmp "$_tmp" $use_sudo; return 1 # dst keeps what it held: an older copy outlives a failed one
+end
+function _awf_mark_absent --argument-names dst use_sudo --description "_awf_make_backup sub: Record once that dst did not exist before ry-install first wrote it"
+    set -l _bak (_ry_bak_path "$dst"); set -l _base (string replace -r -- '\.ry\.bak$' '' "$_bak")
+    for _c in "$_bak" "$_base.ry.orig" "$_base.ry.absent" "$dst$_RY_BACKUP_SUFFIX" "$dst.ry.orig" # any copy at all: the file existed before
+        _as $use_sudo test -e "$_c" 2>/dev/null; and return 0
+    end
+    test -d "$_RY_BACKUP_DIR"; or command mkdir -m 0700 -- "$_RY_BACKUP_DIR" 2>/dev/null; or _log "BACKUP_DIR_MKDIR_FAIL: $_RY_BACKUP_DIR"
+    if command touch -- "$_base.ry.absent" 2>/dev/null
+        _log "BACKUP_ABSENT_MARKED: $dst did not exist before ry-install → $_base.ry.absent"
+    else
+        _log "BACKUP_ABSENT_FAIL: $_base.ry.absent"
+    end
+end
 function _awf_make_backup --argument-names dst use_sudo --description "_atomic_write_file and _fstab_atomic_replace sub: Create the .ry.bak copy before overwrite"
     set -l _bak (_ry_bak_path "$dst"); set -g _RY_BACKUP_LAST "" # the .ry.bak this call wrote: restore trusts only that one
     set -l _sp; test "$use_sudo" = true; and set _sp sudo -n
     if test "$use_sudo" = true
         if not sudo -n test -f "$dst" 2>/dev/null
-            sudo -n true 2>/dev/null; and return 0 # absent: nothing to back up
+            sudo -n true 2>/dev/null; and begin; _awf_mark_absent "$dst" $use_sudo; return 0; end # absent: nothing to back up, but the uninstall must know
             _warn "  $dst: backup skipped — existence probe inconclusive (sudo cache lapsed)"; _log "BACKUP_SKIP_SUDO_LAPSE: dst=$dst probe=existence"; return 0
         end
     else
-        test -f "$dst"; or return 0
+        test -f "$dst"; or begin; _awf_mark_absent "$dst" $use_sudo; return 0; end
     end
     _is_symlink "$_bak" $use_sudo; set -l _bak_sym_rc $status
     if test "$_bak_sym_rc" -eq 2 # sudo lapse: skip backup vs cp through possible symlink
@@ -1886,7 +1937,19 @@ function _awf_make_backup --argument-names dst use_sudo --description "_atomic_w
         _as $use_sudo rm -f -- "$_bak" 2>/dev/null; and _log "BACKUP_SYMLINK_REMOVED: $_bak"
     end
     test -d "$_RY_BACKUP_DIR"; or command mkdir -m 0700 -- "$_RY_BACKUP_DIR" 2>/dev/null; or _log "BACKUP_DIR_MKDIR_FAIL: $_RY_BACKUP_DIR" # made on first use: no early exit has one to remove
-    if _run $_sp cp -p -T --remove-destination -- "$dst" "$_bak" # -T + unlink + O_EXCL create: never writes through a symlink
+    set -l _orig (string replace -r -- '\.ry\.bak$' .ry.orig "$_bak") # write-once: the oldest copy there is, the one the uninstall restores
+    if not _as $use_sudo test -e "$_orig" 2>/dev/null; and not _as $use_sudo test -e (string replace -r -- '\.ry\.orig$' .ry.absent "$_orig") 2>/dev/null # a marked file had no original
+        set -l _from "$dst"
+        for _c in "$_bak" "$dst$_RY_BACKUP_SUFFIX" "$dst.ry.orig" # newest to oldest, the oldest wins: .ry.bak, and the copies beside the file from before 7.174.0 and 7.176.0
+            _as $use_sudo test -f "$_c" -a -s "$_c" 2>/dev/null; and not _as $use_sudo test -L "$_c" 2>/dev/null; and set _from "$_c" # an empty or cut-short copy never seeds it
+        end
+        if _awf_copy_whole $use_sudo "$_from" "$_orig"
+            _log "BACKUP_ORIG_CREATED: $_from → $_orig"
+        else
+            _log "BACKUP_ORIG_FAIL: $_from → $_orig (the next rewrite retries)"
+        end
+    end
+    if _awf_copy_whole $use_sudo "$dst" "$_bak"
         _log "BACKUP_CREATED: $dst → $_bak"; set -g _RY_BACKUP_LAST "$_bak"
     else
         set -l _why failed; set -l _key BACKUP_FAIL
@@ -1925,8 +1988,8 @@ function _awf_postwrite_verify_restore --argument-names dst use_sudo --descripti
     if test "$_has_bak" = false; _err_cont "  $dst: no backup from this run ($_bak) to restore"; _log "POSTWRITE_RESTORE_NOBAK: dst=$dst"; return 1; end # the mismatch FAIL counted
     set -l _spr; test "$use_sudo" = true; and set _spr sudo -n
     set -l _rt (_as $use_sudo mktemp -p (command dirname -- "$dst") .ry-install.XXXXXX 2>/dev/null); _track_tmpfile "$_rt" # dst's dir: the mv is a rename
-    if test -n "$_rt"; and _run $_spr cp -p -T --remove-destination -- "$_bak" "$_rt"; and _run $_spr mv -T -- "$_rt" "$dst"
-        _untrack_tmpfile "$_rt"; _warn "  $dst: restored from $_bak after verification failure"; _log "POSTWRITE_RESTORE_OK: dst=$dst"
+    if test -n "$_rt"; and _run $_spr cp -p -T --remove-destination -- "$_bak" "$_rt"; and _run $_spr sync -- "$_rt"; and _run $_spr mv -T -- "$_rt" "$dst"
+        _untrack_tmpfile "$_rt"; _run $_spr sync -- (command dirname -- "$dst"); or _log "FSYNC_DIR_FAIL: $dst"; _warn "  $dst: restored from $_bak after verification failure"; _log "POSTWRITE_RESTORE_OK: dst=$dst"
     else
         set -l _how FAILED; set -l _key POSTWRITE_RESTORE_FAIL; set -l _ref false # _ref: sudo refused the mktemp, the cp or the mv
         if test -n "$_rt"; string match -q -- 'sudo: *' $_RY_RUN_ERR_CAP[1]; and set _ref true; else if test "$use_sudo" = true; set _ref true; end
@@ -2105,10 +2168,12 @@ function _mr_copy_cmp_verify --argument-names backup_file _mki_tmp --description
     set -l _why "content mismatch between backup and tmp"; test "$_crc" -eq 1; and test -z "$_RY_SUDO_ERR"; or set _why "rc=$_crc$_RY_SUDO_ERR" # a line beside rc 1 may be sudo refusing
     _err "  /etc/mkinitcpio.conf revert failed at cmp — $_why"; _log "MKINITCPIO_REVERT_FAIL: cmp $_why"; return 1
 end
-function _mr_chmod_chown_mv --argument-names _mki_tmp --description "_mkinitcpio_revert sub: Run chmod/chown --reference + atomic mv"
+function _mr_chmod_chown_mv --argument-names _mki_tmp --description "_mkinitcpio_revert sub: Run chmod/chown --reference + flush + atomic mv"
     if not _sudo_try chmod --reference=/etc/mkinitcpio.conf -- "$_mki_tmp"; _mr_fail chmod chmod; return 1; end
     if not _sudo_try chown --reference=/etc/mkinitcpio.conf -- "$_mki_tmp"; _mr_fail chown chown; return 1; end
+    if not _sudo_try sync -- "$_mki_tmp"; _mr_fail flush sync; return 1; end # the bytes on disk before the rename names them
     if not _sudo_try mv -T -- "$_mki_tmp" /etc/mkinitcpio.conf; _mr_fail "atomic mv" mv; return 1; end
+    _sudo_try sync -- /etc; or _log "FSYNC_DIR_FAIL: /etc/mkinitcpio.conf" # the rename itself on disk
     return 0
 end
 function _mkinitcpio_revert --argument-names backup_file --description "Restore /etc/mkinitcpio.conf from backup path (pacman -Syu rollback)"
@@ -2268,17 +2333,27 @@ function _ip_pacman_invoke --description "_ip_run_and_verify sub: Run full pacma
             _taint; set --erase -g _RY_PKG_INFLIGHT; _err "Package installation not run (sudo cache lapsed) — no -Syyu retry"; set -ga _RY_PKG_FAIL_EV "-Syu not run (sudo)"
             _ip_seed_revert; return 1
         end
-        _warn_loud_cont "Package installation failed — retrying with forced database re-sync (handles transient mirror staleness; will not resolve a conflict no missing member pulls — see JSONL log for the failed pass's output)..." # loud: install pins QUIET; the retry's outcome counts it once
+        if test -f /var/lib/pacman/db.lck # a pass killed, or running on past its grace, keeps the lock: the retry could not take it
+            set -l _how "failed, and /var/lib/pacman/db.lck is held"; set -l _ev failed
+            set -q _RY_RUN_TIMED_OUT[1]; and set _how "hit its $_RY_RUN_TIMED_OUT""s limit (RY_RUN_TIMEOUT) and still holds /var/lib/pacman/db.lck"; and set _ev "timed out"
+            _taint; set --erase -g _RY_PKG_INFLIGHT; _err "pacman -Syu $_how — another pacman may be running, or the pass died holding it"
+            _err_cont "  Skipping the -Syyu retry — remove the lock file manually if no pacman process is active"
+            set -ga _RY_PKG_FAIL_EV "-Syu $_ev (db locked)"; _ip_seed_revert; return 1
+        end
+        set -l _failed failed; set -q _RY_RUN_TIMED_OUT[1]; and set _failed "timed out at its $_RY_RUN_TIMED_OUT""s limit (RY_RUN_TIMEOUT)"
+        _warn_loud_cont "Package installation $_failed — retrying with forced database re-sync (handles transient mirror staleness; will not resolve a conflict no missing member pulls — see JSONL log for the failed pass's output)..." # loud: install pins QUIET; the retry's outcome counts it once
         set -g _RY_PKG_HELD (_ip_conflict_held $argv); for _p in $_RY_PKG_DEP_HELD; contains -- "$_p" $_RY_PKG_HELD; or set -ga _RY_PKG_HELD "$_p"; end # -y refreshed the sync db: re-hold
         set -q _RY_PKG_HELD[1]; and _log "PKG_CONFLICT_HELD: $_RY_PKG_HELD (re-read for the -Syyu retry)"
         if not _ip_syu_pass $_pacman_retry
             _taint; set --erase -g _RY_PKG_INFLIGHT # pending before any [ERR]: each one forks
             if test -f /var/lib/pacman/db.lck
-                _err "pacman database became locked during install — aborting"; set -ga _RY_PKG_FAIL_EV "pacman database locked mid-run"
+                set -l _how "became locked during install — aborting"; set -q _RY_RUN_TIMED_OUT[1]; and set _how "is still locked: the -Syyu retry hit its $_RY_RUN_TIMED_OUT""s limit (RY_RUN_TIMEOUT) — remove the lock file manually if no pacman process is active"
+                _err "pacman database $_how"; set -ga _RY_PKG_FAIL_EV "pacman database locked mid-run"
             else if _sudo_refused # sudo refused the retry: pacman never ran
                 _err "Package installation failed — the -Syyu retry never ran (sudo cache lapsed)"; set -ga _RY_PKG_FAIL_EV "-Syu failed; -Syyu not run (sudo)"
             else
-                _err "Package installation failed after retry"; set -ga _RY_PKG_FAIL_EV "-Syu and -Syyu retry failed"
+                set -l _how "failed after retry"; set -q _RY_RUN_TIMED_OUT[1]; and set _how "failed after retry — the -Syyu retry hit its $_RY_RUN_TIMED_OUT""s limit (RY_RUN_TIMEOUT)"
+                _err "Package installation $_how"; set -ga _RY_PKG_FAIL_EV "-Syu and -Syyu retry failed"
             end
             _ip_seed_revert; return 1
         end
@@ -2506,11 +2581,16 @@ function _fstab_atomic_replace --description "Atomic /etc/fstab rewrite (mktemp 
         _rm_tmp "$tmpfstab" true; return 1
     end
     _awf_make_backup /etc/fstab true # fstab gate is findmnt --verify
+    if not _run sudo -n sync -- "$tmpfstab" # the bytes on disk before the rename names them
+        set -l _why ""; _sudo_refused; and set _why " (sudo cache lapsed)" # sudo refused it
+        _rm_tmp "$tmpfstab" true; _fail "  /etc/fstab: flush before the atomic move failed$_why"; return 1
+    end
     if not _run sudo -n mv -T -- "$tmpfstab" /etc/fstab
         set -l _why ""; _sudo_refused; and set _why " (sudo cache lapsed)" # sudo refused it
         _rm_tmp "$tmpfstab" true; _fail "  /etc/fstab: atomic move failed$_why"; return 1
     end
-    _untrack_tmpfile "$tmpfstab"; return 0
+    _untrack_tmpfile "$tmpfstab"; _run sudo -n sync -- /etc; or _log "FSYNC_DIR_FAIL: /etc/fstab" # the rename itself on disk
+    return 0
 end
 function _install_fstab_opts --description "Add noatime,lazytime,commit=10 to ext4 fstab entries"
     set -g _RY_FSTAB_EVIDENCE "noatime,lazytime,commit=10"; set -g _RY_FSTAB_RESULT PASS # PASS=applied/conformant WARN=malformed SKIP=no fstab --=no ext4
@@ -2830,8 +2910,8 @@ function _cse_collect_units --description "Collect system units to enable"
             _log "ENABLE_PROBE_EMPTY: unit=$_exp (is-enabled printed nothing; enabling it anyway)"; set -a _enable "$_exp"
         else if test -z "$_st"; or test "$_st" = not-found # an enable would fail: skip it
             _warn "$_exp: not installed — skipping enable"; _log "ENABLE_NOT_INSTALLED: unit=$_exp"; set -ga _RY_ENABLE_MISSING "$_exp"
-        else if test "$_st" = enabled; and contains -- "$_exp" $_RY_PKG_MANAGED_SERVICES # enable only if preset did not
-            _ok "$_exp: already enabled (package preset)"; _log "ENABLE_ALREADY: unit=$_exp (package preset)"
+        else if test "$_st" = enabled; and contains -- "$_exp" $_RY_PKG_MANAGED_SERVICES # enabled already (the CachyOS installer enables NetworkManager; no systemd preset does): left as is
+            _ok "$_exp: already enabled (left as is)"; _log "ENABLE_ALREADY: unit=$_exp (left as is)"
         else
             set -a _enable "$_exp"
         end
@@ -2867,13 +2947,13 @@ function _cse_batch_enable --description "Batch enable system units (rc 2: sudo 
     end
     return $_ret
 end
-function _cse_start_preset --argument-names batch_rc --description "_configure_services_enable sub: Start a package-preset unit that is enabled but not running"
+function _cse_start_preset --argument-names batch_rc --description "_configure_services_enable sub: Start an already-enabled _RY_PKG_MANAGED_SERVICES unit that is not running"
     for _u in $_RY_PKG_MANAGED_SERVICES
         contains -- "$_u" $EXPECTED_SERVICES; or continue; contains -- "$_u" $argv[2..]; and continue # argv[2..]: the batch's units, reported there
-        set -l _st (command systemctl is-enabled -- "$_u" 2>/dev/null | string trim --); test "$_st" = enabled; or continue # the preset branch skipped only these
+        set -l _st (command systemctl is-enabled -- "$_u" 2>/dev/null | string trim --); test "$_st" = enabled; or continue # the already-enabled branch skipped only these
         set -l _act (command systemctl show --value --property=ActiveState -- "$_u" 2>/dev/null); contains -- "$_act" active activating reloading refreshing; and continue
-        if test "$batch_rc" != 2; and _run sudo -n systemctl start -- "$_u" # start only: the package preset already enabled it
-            _ok "Started: $_u (enabled by its package preset; was $_act)"; _log "PRESET_START_OK: unit=$_u was=$_act"
+        if test "$batch_rc" != 2; and _run sudo -n systemctl start -- "$_u" # start only: it is enabled already
+            _ok "Started: $_u (already enabled; was $_act)"; _log "PRESET_START_OK: unit=$_u was=$_act"
         else
             set -l _why "failed to start"; set -l _hint "will activate at next boot if config is fixed"; set -l _key PRESET_START_FAIL
             test "$batch_rc" = 2; or _sudo_refused; and begin; set _why "not started (sudo cache lapsed)"; set _hint "starts at next boot"; set _key PRESET_START_LAPSE; end # sudo refused it, or the batch (rc 2): no start ran
@@ -3493,7 +3573,7 @@ end
 
 # ── --install-file: DISPATCH TABLE + ORCHESTRATOR ──
 set -g _RY_POST_HOOKS \
-    "/boot/loader/loader.conf|loader" "/etc/kernel/cmdline|cmdline" "/etc/sdboot-manage.conf|boot" "/etc/mkinitcpio.conf|boot" \
+    "/boot/loader/loader.conf|loader" "/etc/kernel/cmdline|cmdline" "/etc/sdboot-manage.conf|loader" "/etc/mkinitcpio.conf|boot" \
     "*/resolved.conf.d/*|resolved" "*/logind.conf.d/*|logind" "*/NetworkManager-dispatcher.service.d/*|nmdispatch" "*/NetworkManager/conf.d/*|nm" \
     "/etc/iw-regdomain|regdom" "/etc/bluetooth/main.conf|bluetooth" "/etc/nftables.conf|nft" "/etc/default/cpupower-service.conf|cpupower" \
     "*/sysctl.d/*|sysctl" "/etc/udev/rules.d/*|udev" "*/modprobe.d/*|modprobe" "*/environment.d/*|envd" \
@@ -3548,7 +3628,7 @@ function _ry_do_install_file --argument-names target --description "Install a si
     set -l _if_content (_ry_get_file_content "$_mdst" 2>/dev/null) # format-validate before write (preflight parity)
     if test "$status" -ne 0; _err "Content generator failed for $_mdst — refusing to deploy"; _log_section "INSTALL-FILE END"; return $EXIT_PREFLIGHT; end
     set -l _f0 $VERIFY_FAIL; if not _rvc_dispatch "$_mdst" $_if_content; _err_recap $_f0 "Embedded content failed format validation for $_mdst — refusing to deploy"; _log_section "INSTALL-FILE END"; return $EXIT_PREFLIGHT; end
-    set -l _if_tag (_post_hook_for_target "$_mdst") # 'boot' = mkinitcpio.conf + sdboot-manage.conf
+    set -l _if_tag (_post_hook_for_target "$_mdst") # 'boot' = mkinitcpio.conf, the one initramfs input
     if test "$_use_sudo" = true; and not _sudo_ready; _log_section "INSTALL-FILE END"; return $EXIT_PREFLIGHT; end
     if contains -- "$_mdst" $_RY_BOOT_CRITICAL_DSTS; and not _ry_check_deps; _log_section "INSTALL-FILE END"; return $EXIT_PREFLIGHT; end # the boot cascade needs the install deps
     if contains -- "$_mdst" $_RY_BOOT_CRITICAL_DSTS # the cascade's ESP gates, before the write
@@ -3613,8 +3693,12 @@ function _post_boot_apply --argument-names target skip_mki --description "Shared
     return 0
 end
 function _post_boot --argument-names target --description "Post-hook: mkinitcpio -P + sdboot-manage gen + bootctl update"; _post_boot_apply "$target" false; end
-function _post_cmdline --argument-names target --description "Post-hook: sdboot-manage gen + bootctl update only (cmdline is not an initramfs input)"; _post_boot_apply "$target" true; end
-function _post_loader --argument-names target --description "Post-hook: sdboot-manage gen + bootctl update only"; _post_boot_apply "$target" true; end
+function _post_cmdline --argument-names target --description "Post-hook: sdboot-manage gen + bootctl update only (cmdline is not an initramfs input)"
+    set -l _sbm (command pacman -Q -- systemd-boot-manager 2>/dev/null | string match -rg -- '^\S+ (?:\d+:)?(\d+)') # from 22, sdboot-manage builds the options line from this file
+    test -n "$_sbm"; and test "$_sbm" -ge 22; or _info "  sdboot-manage builds the entries' options from LINUX_OPTIONS in /etc/sdboot-manage.conf, not $target — for a KERNEL_PARAMS change, --install-file /etc/sdboot-manage.conf too"
+    _post_boot_apply "$target" true
+end
+function _post_loader --argument-names target --description "Post-hook: sdboot-manage gen + bootctl update only (loader.conf, sdboot-manage.conf: not initramfs inputs)"; _post_boot_apply "$target" true; end
 
 # ── POST-HOOKS: NON-BOOT LIVE-APPLY (SERVICE/CONFIG; FAILURES NON-FATAL, EXIT 0) ──
 function _post_resolved --argument-names target --description "Post-hook: restart systemd-resolved"
@@ -3719,13 +3803,18 @@ function _post_cpupower --argument-names target --description "Post-hook: restar
         _warn "cpupower-service.conf deployed but cpupower not installed — restart skipped; the governor applies once cpupower is installed"
         _log "POST_CPUPOWER_SKIP_NO_UNIT: target=$target"; return 0
     end
+    set -l _cen (command systemctl is-enabled -- cpupower.service 2>/dev/null | string trim --); test -n "$_cen"; or set _cen unknown # only an enabled unit sets the governor at boot
+    set -l _cb "applies at next boot"; test "$_cen" = enabled; or set _cb "is not applied at boot (cpupower.service is $_cen; the full install enables it)"
+    test "$_cen" = masked; and set _cb "is not applied at boot (cpupower.service is masked)"
     if not _run sudo -n systemctl restart -- cpupower.service
         set -l _why failed; set -l _key POST_CPUPOWER_RESTART_FAIL
         _sudo_refused; and begin; set _why "not run (sudo cache lapsed)"; set _key POST_CPUPOWER_RESTART_LAPSE; end # sudo refused it
-        _warn "cpupower.service restart $_why — governor change applies at next boot (non-fatal; file deployed)"
-        _info "  Governor from /etc/default/cpupower-service.conf re-applies at next boot"; _log "$_key: target=$target"; return 0
+        _warn "cpupower.service restart $_why — governor change $_cb (non-fatal; file deployed)"
+        test "$_cen" = enabled; and _info "  Governor from /etc/default/cpupower-service.conf re-applies at next boot"; _log "$_key: target=$target is-enabled=$_cen"; return 0
     end
-    _ok "cpupower.service restarted — governor applied"; return 0
+    _ok "cpupower.service restarted — governor applied"
+    test "$_cen" = enabled; or begin; _warn "cpupower governor live until reboot only — it $_cb"; _log "POST_CPUPOWER_NOT_ENABLED: target=$target is-enabled=$_cen"; end
+    return 0
 end
 function _post_nft --argument-names target --description "Post-hook: validate, then restart nftables.service to reload the ruleset"
     if not command -q nft # prevalidate already warned; nothing can load the ruleset yet
@@ -3746,12 +3835,17 @@ function _post_nft --argument-names target --description "Post-hook: validate, t
         _warn "nft -c $_w — not reloaded; reboot, or retry: sudo nft -c -f /etc/nftables.conf && sudo systemctl restart nftables.service"
         _log "$_key: target=$target"; return 0
     end
+    set -l _nen (command systemctl is-enabled -- nftables.service 2>/dev/null | string trim --); test -n "$_nen"; or set _nen unknown # only an enabled unit loads the ruleset at boot
+    set -l _nb "applies when the service next starts (at next boot)"; set -l _retry "sudo systemctl restart nftables.service"
+    test "$_nen" = enabled; or set _nb "is not loaded at boot (nftables.service is $_nen; the full install enables it)"
+    test "$_nen" = masked; and set _nb "is not loaded at boot (nftables.service is masked)"; and set _retry "sudo systemctl unmask nftables.service && sudo systemctl enable --now nftables.service"
     if _run sudo -n systemctl restart -- nftables.service # oneshot re-runs nft -f (no ExecReload)
         _ok "nftables ruleset applied (systemctl restart — oneshot re-runs nft -f)"
+        test "$_nen" = enabled; or begin; _warn "nftables ruleset live until reboot only — it $_nb"; _log "POST_NFT_NOT_ENABLED: target=$target is-enabled=$_nen"; end
     else
         set -l _why failed; set -l _key POST_NFT_RESTART_FAIL
         _sudo_refused; and begin; set _why "not run (sudo cache lapsed)"; set _key POST_NFT_RESTART_LAPSE; end # sudo refused it
-        _warn "nftables restart $_why — validated ruleset applies when the service next starts (at next boot); retry: sudo systemctl restart nftables.service"
+        _warn "nftables restart $_why — validated ruleset $_nb; retry: $_retry"
         _log "$_key: target=$target"
     end
     return 0
@@ -3935,7 +4029,7 @@ set -g _RY_EXIT_CODE 0
 _init_runtime
 switch "$MODE"
     case install-file install
-        _acquire_lock; or begin; _log "ERR: lock not acquired: $LOCK_DIR"; set -g VERIFY_FAIL (math $VERIFY_FAIL + 1); _pre_dispatch_exit $EXIT_LOCK; end # its [ERR] printed: count it once
+        _acquire_lock; or begin; set -l _lk_rc $status; _log "ERR: lock not acquired: $LOCK_DIR"; set -g VERIFY_FAIL (math $VERIFY_FAIL + 1); test "$_lk_rc" -eq 3; and _pre_dispatch_exit $EXIT_PREFLIGHT; _pre_dispatch_exit $EXIT_LOCK; end # its [ERR] printed: count it once
 end
 switch "$MODE"
     case install-file

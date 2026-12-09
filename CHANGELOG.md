@@ -4,6 +4,174 @@ Changes for ry-install
 Newest first. Versioning is MAJOR.MINOR.PATCH. There is no entry for 7.253
 or for 7.259.
 
+7.310.0 (2026-12-09)
+--------------------
+
+  - preflight: a root on a btrfs subvolume, the CachyOS installer's layout,
+    exits 3 before /etc/kernel/cmdline deploys, and one on ZFS,
+    device-mapper (LUKS, LVM), or md RAID before it or mkinitcpio.conf
+    deploys; the cmdline carries no rootflags= or rd.luks.* and HOOKS no
+    zfs, sd-encrypt, lvm2, or mdadm_udev, so the next boot could not mount
+    the root
+  - preflight: NM_WIFI_BACKEND, NM_LOG_LEVEL, and NM_DISPATCHER_LOGLEVELMAX
+    must be one bare word, and LOGIND_IGNORE_KEYS entries letters only, or
+    the run exits 3; a newline in one passed and deployed extra lines in the
+    NetworkManager, dispatcher, or logind drop-in
+  - preflight: a refused embedded value prints through string escape, on
+    stderr and in the JSONL line, so a newline reads \n; it read as a space
+  - preflight: a password prompt that fails after a verifypw let sudo -v
+    pass unasked logs and prints sudo's own reason, such as 3 incorrect
+    password attempts; it named timestamp_timeout=0 or verifypw
+  - preflight: the hardware-gate refusal of an --install-file names what its
+    target would set: the kernel cmdline for /etc/kernel/cmdline and
+    /etc/sdboot-manage.conf, the initramfs MODULES for mkinitcpio.conf, and
+    only that file for any other; it claimed both for every target
+  - preflight: the ESP gate's XBOOTLDR refusal names the vfat ESP the
+    findmnt fallback found at /efi, /boot/efi, or /boot/EFI; it read no ESP
+    found, while ESP_LAYOUT_REFUSED named that ESP
+  - preflight: a dated log directory at mode 700 that the user cannot write,
+    owned by another user or on a read-only mount, exits 3 with Cannot write
+    to log directory; it passed the mode check, and the run stopped later at
+    Failed to create log file
+  - preflight: the network gate pings the raw IPs with -4, so on an
+    ipv6.disable=1 kernel a refused ICMP socket skips the raw-IP check; ping
+    named only the IPv6 socket's failure, and the gate called 1.1.1.1 and
+    8.8.8.8 unreachable
+  - guard: a sourced or piped run is refused whatever language fish 4.3+'s
+    status language set picks, and a run through process substitution, such
+    as fish <(cat ry-install.fish), is refused as piped; status language set
+    outranks LC_ALL=C, so a sourced run went on in the calling shell and
+    left its cleanup armed to end that shell at its next SIGINT, and process
+    substitution ran in any language
+  - guard: a sourced or piped run exits 1 at the guard, where it returned:
+    in an interactive eval a top-level return only set $status, so the
+    refusal printed and the script ran on, and fish 3.0 to 3.3 could not
+    parse the file (exit 127)
+  - lock: a symlink at the lock directory exits 3, as an unusable
+    ~/ry-install tree does, not 5 as another instance, and its refusal names
+    the rm -f that clears it: no run makes one, so every retry failed the
+    same way
+  - lock: a FIFO at the stale lock's pidfile gets the fail-closed "Lock
+    pidfile holds no PID" refusal (exit 5), and one at
+    ~/ry-install/pending-apply is logged PENDING_APPLY_STALE and removed;
+    cat waited on either for a writer, so every run hung
+  - configuration: the 99-ry-perf.rules NVMe comment says the rule pins what
+    cachyos-settings 60-ioschedulers.rules sets, not a CachyOS kyber
+    default, and the nftables.conf ICMPv6 comment says the base accept is
+    live on a boot without ipv6.disable=1, not on a fallback entry; an
+    installed copy of either reads MISMATCH in ry-verify until it is
+    re-deployed
+  - configuration: a FIFO at a managed path, or a symlink to one, is
+    replaced without a read; the probe for unchanged bytes waited for a
+    writer, so the run never finished
+  - backup: a first rewrite that keeps no copy of the original warns: the
+    .ry.orig seed from the file and the .ry.bak both failed, or the
+    .ry.absent marker failed; both were logged only, so a later rewrite's
+    .ry.orig held ry-install's own content unannounced
+  - fstab: a symlinked /etc/fstab is refused only when it needs the rewrite,
+    as mv -T would replace the link; one already conformant or with no ext4
+    row failed the run (exit 1)
+  - fstab: the rewrite keeps /etc/fstab's POSIX ACL with its mode bits (cp
+    --attributes-only --preserve=mode); chmod --reference dropped the ACL,
+    and an ACL mask's bits widened the group class
+  - packages: -Syu names only the PKGS_ADD members not yet installed, as
+    with EXPECTED_VULKAN_PKGS since 7.258.0, so an IgnorePkg hold on an
+    installed one stands and a newer local build is kept; it named every
+    member, so --noconfirm overrode the hold, pacman downgraded the build,
+    and a member no repo carries failed -Syu and its -Syyu retry
+  - boot: the bootctl --graceful update comment says sdboot-manage update
+    exits 0 whatever bootctl returns only through systemd-boot-manager 21;
+    from 22 it exits 1 when the loader is already current
+  - install-file: /etc/kernel/cmdline names LINUX_OPTIONS on
+    systemd-boot-manager 23 and later too, which append it to the entries'
+    options; only 22 builds them from the file alone
+  - install-file: /etc/sdboot-manage.conf names /etc/kernel/cmdline on
+    systemd-boot-manager 22 and later, which build the entries' options from
+    it first; a KERNEL_PARAMS change deployed with it alone kept the stale
+    cmdline tokens
+  - install-file: under fish 3, a path holding a UTF-8-shaped sequence past
+    U+10FFFF is refused as non-UTF-8, as under fish 4; it passed, and a
+    component of such sequences over 255 bytes skipped the NAME_MAX check
+  - install-file: a boot cascade step that could not start reads not run (no
+    capture directory), as in the full install, and logs
+    POST_BOOT_REBUILD_NORUN; it read failed, and the cascade's _FAIL,
+    _LAPSE, and _NORUN lines carry the rc
+  - install-file: /etc/kernel/cmdline reads an unknown systemd-boot-manager
+    version, such as a -git build's r42.g1234 or a failed pacman query, as
+    23 and later, as /etc/sdboot-manage.conf does; it fell back to 21 and
+    said the entries' options come from LINUX_OPTIONS alone
+  - finalize: the PowerDevil row names no user bus or a failed daemon-reload
+    only when the environment.d re-apply is due, and the no-bus text says it
+    applies at next login; a run that left environment.d unchanged read as
+    blocked
+  - cli: --help and the README say a sourced or piped run exits 1, refused
+    before any option is read
+  - cli: a script path with a newline before its end stays whole in the
+    Usage line, the JSONL header argv, and the override and re-run hints,
+    and the argparse and root-guard messages give its whole file name, a
+    control character or an invalid byte in it as ?; split at the newline,
+    -h printed two Usage lines and errors named the part before the newline
+  - cli: --help says -h and -v are honored before the root guard; it said
+    before all checks, though a sourced or piped run exits 1 first
+  - cli: the argument errors, the root-guard refusal, and the invalid
+    RY_RUN_TIMEOUT warning show fish 3's code point past U+10FFFF as ?, as a
+    C1 control; under fish 3.6 and 3.7 a UTF-8-shaped sequence past U+10FFFF
+    reached stderr raw
+  - progress: the Aborted line shows the percentage of the last step that
+    ran, as the bar did then: 83% after a boot-critical failure; it read
+    100% beside an empty bar
+  - progress: pinning the bar keeps the cursor on its row, scrolling a full
+    screen once to make room; sudo's first password prompt or the next
+    message overwrote the last printed line
+  - cleanup: the child reaper leaves the jobs fish's startup files started,
+    such as a config.fish background job; it sent them SIGTERM, and SIGKILL
+    to one that outlived the grace; the dependency check drops pkill from
+    its expected tools, as the reaper no longer runs it
+  - logging: a logged command line also redacts a backup copy's
+    `.<pid>.part` temp name; a value with a UTF-8-shaped sequence past
+    U+10FFFF becomes U+FFFD under fish 3 too, so the JSONL line stays UTF-8
+  - logging: new ROOT_LAYOUT_REFUSED and POST_BOOT_REBUILD_NORUN keys
+  - consistency: the initramfs taint gate's two refusals and the
+    SUDO_CACHE_NONINTERACTIVE line read refusing to, as 7.273.0 - 7.275.0
+    has every refusal read
+  - consistency: the user-bus probe's description says a bus socket, or a
+    user manager that answers, passes it, as ry-verify's does
+  - lint: the --install-file post-hook comment names mkinitcpio.conf as the
+    one file whose change needs mkinitcpio -P; modconf also copies
+    60-ry-modules.conf
+  - readme: Requirements names the root filesystem the cmdline and HOOKS can
+    mount; Exit Codes lists the 128+N signal exits, a lock claim and a
+    symlinked lock directory under exit 3, and the sourced or piped exit 1
+  - readme: the KERNEL_PARAMS note names the option sources of
+    systemd-boot-manager 21, 22, and 23 and later; SDBOOT_REMOVE_EXISTING
+    says each sdboot-manage gen, and the autogen its pacman hook runs on
+    every kernel install or upgrade, first deletes every *.conf in
+    /boot/loader/entries, a hand-added one such as memtest86+ too
+  - readme: the timeout 0 note says only systemd-boot-manager 21 can boot
+    the fallback entry unseen; the RY_RUN_TIMEOUT note says the SIGKILL
+    after the grace reaches sudo alone; Uninstall step 1 says to run sudo
+    ufw enable when ufw was the firewall before ry-install, and Install Flow
+    names the mask step's ufw --force disable
+  - readme: Uninstall step 4 reinstalls plymouth, or drops its hook, before
+    the rebuild when the restored HOOKS lists it, as the CachyOS installer
+    writes it; mkinitcpio -P failed on the missing hook and sdboot-manage
+    gen never ran, though the step was marked optional
+  - readme: Uninstall step 4 reinstalls only the Remove-list members the
+    install removed, named in its log's PKG_REMOVE_BATCH_OK,
+    PKG_REMOVE_BATCH_GONE, PKG_REMOVE_OK, and PKG_REMOVE_CASCADE_OK lines,
+    and then what a conflict swap removed, such as jack2, and leaves out of
+    -Rnsu an Install-list member installed before ry-install; step 2
+    reinstalls bluez, cpupower, and nftables to restore the stock configs it
+    deletes
+  - readme: the wpctl command and the WINEDEBUG launch-option value stand in
+    fenced blocks outside the lists, so README.pdf keeps each whole on one
+    line; it split wpctl settings --save from its key, and the copied first
+    line saves every setting
+  - readme: the fstab rewrite says a last row without a newline gains one
+  - readme: the fallback entry boots with IOMMU DMA translation instead of
+    passthrough; it said with the IOMMU on, which iommu=pt also leaves on
+
+
 7.309.0 (2026-12-05)
 --------------------
 

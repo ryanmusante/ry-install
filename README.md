@@ -1,19 +1,24 @@
 # ry-install
 
-**Version 7.312.0** · [Changelog](CHANGELOG.md)
+**Version 7.312.0** · [Changelog](CHANGELOG.md) · [Installation and recovery guide (PDF)](README.pdf)
 
-ry-install deploys a tuned CachyOS profile on the Beelink GTR9 Pro (Ryzen AI Max+ 395 / gfx1151 / Strix Halo). In one unattended, idempotent run, `ry-install.fish` renders 18 [Managed Files](#managed-files), installs and removes `pacman` packages, masks and enables systemd units, and rewrites the fstab. Verification ships separately as [ry-verify](https://github.com/ryanmusante/ry-verify).
+ry-install deploys a tuned CachyOS profile on the Beelink GTR9 Pro (Ryzen AI Max+ 395, gfx1151, Strix Halo). An unattended, idempotent run of `ry-install.fish` manages 18 [configuration files](#managed-files), installs and removes packages with `pacman`, masks and enables systemd units, and updates `/etc/fstab`. Use [ry-verify](https://github.com/ryanmusante/ry-verify) to audit the system after rebooting.
+
+**Inside the PDF.** Use the diagram in section 3 to trace a single boot-file update. Section 7 covers snapshot recovery, and sections 14 and 15 cover boot repair and manual rollback.
 
 ## Quick Start
 
 > [!WARNING]
-> Run as your normal user — never run the script itself with `sudo`. Meet [Requirements](#requirements) first. The unattended run **removes packages** ([Packages](#packages)). Reboot, then verify with [ry-verify](https://github.com/ryanmusante/ry-verify).
+> Check the [requirements](#requirements) and [package removals](#packages) first. This unattended install **removes packages**. Back up custom and other operating systems’ [boot entries](#bootloader-keys) before running it.
+> Run the script as your regular user. Use `sudo -v` to cache credentials. Never launch the script itself with `sudo`.
+> Resolve any boot-critical failure before rebooting. After a successful reboot, verify with [ry-verify](https://github.com/ryanmusante/ry-verify).
 
 ```fish
 git clone https://github.com/ryanmusante/ry-install.git ~/src/ry-install
 cd ~/src/ry-install
 chmod +x ry-install.fish
 sudo -v
+# DANGER: This unattended run changes packages, boot files and system settings.
 ./ry-install.fish
 ```
 
@@ -29,16 +34,18 @@ A run that reaches Preflight closes with the Totals line and a verdict: `PASS` o
 | Shell | fish 3.6 or newer, with its default `regex-easyesc` feature on |
 | Hardware | CPU matching `Ryzen AI Max` — on any other CPU the run exits `3` unless overridden via [Environment Overrides](#environment-overrides) |
 | BIOS | flat 85 W ceiling, `TjMax = 90 °C` — see [BIOS](#bios) |
-| Privileges | normal user with sudo rights; `sudo -v` cached before the run and re-armed every 30 s — when sudo needs a password and none is cached, the run prompts if stdin and stderr are both a TTY, and exits `3` if either is not, if the prompt fails, if no credential ends up cached (`timestamp_timeout=0`), or if the credential is tied to the parent process (`timestamp_type=ppid`); an `--install-file` of a user file needs no sudo |
+| Privileges | Use a regular account with sudo rights. Run `sudo -v` first. The script renews the cache every 30 seconds. If sudo requires a password and none is cached, both stdin and stderr must be terminals for a prompt. An unavailable or failed prompt, an empty cache afterward (`timestamp_timeout=0`) or a parent-bound credential (`timestamp_type=ppid`) causes exit `3`. A user-file update via `--install-file` needs no sudo. |
 | Tools | GNU coreutils, `sh`, `findmnt`, `awk`, `grep`, `find`, `cmp`, `curl`, `getent`, `pacman`, `mkinitcpio`, `sdboot-manage`, `bootctl`, `systemctl` |
 | Packages | `cpupower` and `bluez`, which CachyOS's installer selects by default and ry-install does not add, for `cpupower.service` and `bluetooth.service`; without one, its unit is skipped with a `WARN` |
 
 ## Usage
 
 > [!CAUTION]
-> `--install-file` of a boot config runs the boot cascade, even when the file is unchanged; its dependency, ESP, and pacman lock gates run before the write (exit `3`), a file that cannot be written or read back ends the run before the cascade (exit `1`), and a cascade failure exits `4` — **do not reboot** until it succeeds. Start no package manager while ry-install runs, here or in a full install: its hooks can build the same images, and two builds at once can leave a corrupt one. A run that finds one at work when its own `mkinitcpio -P` is due does not start it, and a run that finds a transaction made beside its `mkinitcpio -P` does not trust the images: both exit `4`.
+> A single boot-file update runs the rebuild sequence even if the file is unchanged. A failed dependency, ESP or pacman lock check stops the update before writing (exit `3`). A write or readback error stops it before the rebuild (exit `1`). **Resolve any boot-critical failure (exit `4`) before rebooting.**
+>
+> Keep other package managers closed during both full and single-file installs. Their hooks can build the same images. If a package manager is already active, the installer refuses to start `mkinitcpio -P`. If a transaction overlaps that build, the installer rejects the images. Both cases return `4`.
 
-The bare invocation is the unattended install, all 6 phases; `--install-file <path>` re-deploys one managed file. `--verify` and `--check` belong to [ry-verify](https://github.com/ryanmusante/ry-verify) and, like positional arguments, exit `2` here. `--help` (`-h`) and `--version` (`-v`) are the only stdout output — every result goes to stderr.
+Run `./ry-install.fish` for all six phases of the unattended install. Use `--install-file <path>` to redeploy a single managed file. The options `--verify` and `--check` belong to [ry-verify](https://github.com/ryanmusante/ry-verify). Both options and any positional argument return `2` here. Only `--help` (`-h`) and `--version` (`-v`) write to stdout. Results go to stderr.
 
 Each run that passes argument parsing, other than `--help` and `--version`, writes one JSONL log (`0600`) to `~/ry-install/logs/YYYY-MM-DD/MODE-YYYYMMDD-HHMMSS±ZZZZ-PID.jsonl`, where `MODE` is `install` or `install-file`.
 
@@ -65,7 +72,7 @@ Each step gets one row in the run summary, with one of these results:
 | `5` | lock — another live instance holds or is reclaiming the lock; a stale pidfile, or the claim of a reclaimer that died, is reclaimed; an ambiguous one fails closed; the lock lives in `~/ry-install`, so a run under another HOME or user is not excluded |
 | `128+N` | ended by signal `N`: HUP, INT, ABRT, or TERM (`129`, `130`, `134`, `143`) once the running command ends — a terminal Ctrl-C reaches that command too, while a `kill` of the ry-install process alone waits for it; for `nohup`, and for a run without a terminal, see below the table — after cleanup, with no Totals line or verdict; in a full run, a signal between the `mkinitcpio.conf` seed and a passing `-Syu` restores the original from its pre-seed snapshot, or, when it cannot, names that `/run/ry-install` snapshot, or once it is gone the run's `.ry.bak` copy, to restore by hand; **DO NOT REBOOT** prints when the signal lands during a pacman transaction or the boot rebuild, cut short or not, or follows a package, boot-file, `mkinitcpio.conf` revert, boot-rebuild, or sanity failure whose own banner has not printed yet, or a pacman pass or removal that failed mid-transaction, or whose hook or scriptlet failed, before the boot rebuild passed; any other fatal signal, such as KILL (`137`) or USR1 (`138`), ends the run without cleanup or that warning |
 
-A run started with `SIGHUP` ignored, as `nohup ./ry-install.fish > nohup.out 2>&1 &` does, goes on after its terminal closes. The commands of its steps, `pacman` among them, then run in process groups of their own, so a Ctrl-C waits for them too. Where sudo needs a password, its cached credential ends with the terminal: the command in progress finishes, and the later sudo steps do not run (`sudo cache lapsed`).
+A run started with `SIGHUP` ignored, such as `nohup ./ry-install.fish > nohup.out 2>&1 &`, survives terminal closure. Each step command, including `pacman`, runs in its own process group, so Ctrl-C waits for it. If sudo requires a password, closing the terminal ends the cached credential. The current command finishes. Later sudo steps do not run and report `sudo cache lapsed`.
 
 Without a terminal, a signal to the run's whole process group, such as `timeout` or a cancelled CI job sends, ends the run while a `mkinitcpio` or `sdboot-manage` it started as root goes on. Two builds at once can leave a corrupt image, so rebuild or re-run only once `pgrep -f 'bash /usr/bin/(mkinitcpio|sdboot-manage)'` finds nothing.
 
@@ -111,8 +118,12 @@ Files are listed in deploy order. System files land `0644` and user files `0600`
 ## Install Flow
 
 1. **Preflight** — sudo cache, dependency, systemd, disk, ESP, pacman-lock, and network gates, the last probed as root, as `pacman` runs, so a proxy set only in your shell does not count; a warn-only time-sync check; config validation. The first failed gate ends the run with exit `3`.
-2. **Packages** — seed `mkinitcpio.conf`, `pacman -Syu`, install any `PKGS_ADD` or `EXPECTED_VULKAN_PKGS` member not yet installed (`PKGS_ADD` re-marked explicit even when `-Syu` fails, unless `/var/lib/pacman/db.lck` is still held), refresh `updatedb`/`pkgfile`. A member of either list that an installed package conflicts with, directly or through a dependency, installs after `-Syu`, replacing the conflicting package; the run summary names each package removed this way. `pacman` counts a package as installed even when it could not write all its files, as on a full disk: the run installs such a package again, one that an earlier run left included, in the version it has, from the repository or `pacman`'s cache; when that fails, or neither has that version, it turns the `Packages: pacman -Syu` summary row `FAIL`, names the package, and prints how to repair it by hand. A `-Syu` that fails, or is skipped because the pacman database is locked or the `mkinitcpio.conf` seed failed to deploy, restores the original `mkinitcpio.conf` from a snapshot taken before the seed, and Configuration leaves it in place; with no snapshot (the file was absent or could not be copied), a failed seed is still held, but a seed that landed before a failed or skipped `-Syu` stays. A signal between the seed and a passing `-Syu` restores the original from that snapshot too (see [Exit Codes](#exit-codes)).
-3. **Configuration** — deploy 18 embedded configs atomically. If `nft -c` fails because `-Syu` removed the running kernel's module tree, the run leaves `/etc/nftables.conf` undeployed and turns the `Configuration: file deployment` summary row `FAIL`; reboot, then re-run.
+2. **Packages.** Seed `mkinitcpio.conf`, run `pacman -Syu`, install missing members of `PKGS_ADD` and `EXPECTED_VULKAN_PKGS`, then refresh `updatedb` and `pkgfile`. Re-mark `PKGS_ADD` explicit even if the upgrade fails, unless `/var/lib/pacman/db.lck` remains held.
+   - **Conflicts.** When an installed package conflicts with a member of either list, directly or through a dependency, the installer handles the replacement after `-Syu`. The summary names every package removed by a conflict swap.
+   - **Partial installations.** Pacman can record a package as installed even if some files could not be written, for example on a full disk. The installer retries that exact version from the repository or cache, including incomplete installations from earlier runs. If that version is unavailable or repair fails, the `Packages: pacman -Syu` row shows `FAIL` and the installer names the package and prints manual repair instructions.
+   - **Snapshot recovery.** If `-Syu` fails or a database lock or failed seed prevents the upgrade, the installer restores the pre-seed snapshot and leaves it in place during configuration. A handled signal between seeding and a successful upgrade also triggers restoration. See [Exit Codes](#exit-codes).
+   - **No snapshot.** If the original file was absent or could not be copied, there is nothing to restore. A failed seed stays on hold. A seed already deployed remains in place after a failed or skipped upgrade.
+3. **Configuration.** Deploy each of the 18 embedded files atomically. If `-Syu` removed the running kernel’s modules and `nft -c` fails, the installer withholds `/etc/nftables.conf` and marks `Configuration: file deployment` as `FAIL`. Resolve any boot-critical failure and confirm the rebuild completed before rebooting. Then rerun the installer.
 4. **Services** — 6 steps, in order:
    1. fstab options
    2. resolved restart
@@ -175,7 +186,7 @@ A managed file is an element of `SYSTEM_DESTINATIONS` or `USER_DESTINATIONS`, an
 
 ### Initramfs
 
-`HOOKS` order is an invariant: `base` first, `fsck` last, no duplicates, and `systemd` before `autodetect`, `keyboard`, and `sd-vconsole`; `autodetect` before `microcode` and `modconf`; `keyboard` before `sd-vconsole`; `modconf` before `kms`; `block` before `filesystems`. The order is checked, with hook and module presence, before `mkinitcpio.conf` is deployed and by an `--install-file` of `mkinitcpio.conf`, which also runs the preflight disk-space gate. An `--install-file` of `/etc/kernel/cmdline`, `sdboot-manage.conf`, or `loader.conf` runs `sdboot-manage gen` and `bootctl update`, without `mkinitcpio -P` or either check.
+`HOOKS` order is an invariant: `base` first, `fsck` last, no duplicates, and `systemd` before `autodetect`, `keyboard`, and `sd-vconsole`; `autodetect` before `microcode` and `modconf`; `keyboard` before `sd-vconsole`; `modconf` before `kms`; `block` before `filesystems`. The order is checked, with hook and module presence, before `mkinitcpio.conf` is deployed and by an `--install-file` of `mkinitcpio.conf`, which also runs the preflight disk-space gate. An `--install-file` of `/etc/kernel/cmdline`, `sdboot-manage.conf`, or `loader.conf` runs `sdboot-manage gen` and `bootctl --graceful update`, without `mkinitcpio -P` or either check.
 
 - `MKINITCPIO_MODULES` = `amdgpu` → `MODULES=()`
 - `MKINITCPIO_HOOKS` = `base`, `systemd`, `autodetect`, `microcode`, `modconf`, `kms`, `keyboard`, `sd-vconsole`, `block`, `filesystems`, `fsck` → `HOOKS=()`
@@ -205,7 +216,9 @@ A managed file is an element of `SYSTEM_DESTINATIONS` or `USER_DESTINATIONS`, an
 
 ### Session Environment
 
-Each `ENV_VARS` entry is written as is and ry-verify compares its value as written, so a value must be non-empty, with no quote, backslash, `$`, leading or trailing blank, byte that is not UTF-8, or Unicode noncharacter such as U+FFFE, which `environment.d` can drop or rewrite; such a value, or an ASCII control character anywhere in an entry, makes both scripts exit `3`, as does a private-use character from U+F600 to U+F6FF, under fish 4 from U+F500, which fish can read as bytes that are not UTF-8.
+ry-install writes each `ENV_VARS` entry literally. ry-verify compares the installed value with that exact text. Both scripts exit `3` for values that `environment.d` could discard or rewrite, including empty values, quotes, backslashes, `$`, leading or trailing blanks, invalid UTF-8 and Unicode noncharacters such as U+FFFE.
+
+ASCII controls anywhere in an entry also cause exit `3`. The same applies to private-use characters from U+F600 through U+F6FF (U+F500 through U+F6FF under fish 4), which fish can interpret as non-UTF-8 bytes.
 
 New values reach programs started after the next graphical login; a running Steam keeps its old environment. Under proton-cachyos, a `PROTON_LOG=1` run also needs the `WINEDEBUG` value below, `DXVK_LOG_LEVEL=info`, `VKD3D_DEBUG=warn`, and `VKD3D_SHADER_DEBUG=fixme` in that title's launch options, because Proton fills in its logging values only where a variable is unset:
 
@@ -289,7 +302,38 @@ Multi-thread gains flatten past ~85 W. Under `Advanced → AMD CBS → SMU Commo
 
 ## Troubleshooting
 
-**Boot failure** — boot a live USB, mount the root filesystem at `/mnt` and the ESP at `/mnt/boot` (when `/boot` is a symlink, at its target under `/mnt`, such as `/mnt/efi`), `arch-chroot /mnt`, then run `rm -f /var/lib/pacman/db.lck`, `mkdir -p /boot/loader/entries`, `touch /boot/loader/loader.conf`, `pacman -Syu $(cat /usr/lib/modules/*/pkgbase)`, `mkinitcpio -P`, `sdboot-manage gen`, and `bootctl --graceful update`. The `mkdir` and `touch` steps are for a lost `/boot/loader`: `sdboot-manage gen` stops without the `entries` directory or `loader.conf`, whose settings the next full run writes again. The `pacman` step reinstalls the kernels: an upgrade cut short after the kernel package leaves no kernel image in `/boot` and no preset for `mkinitcpio -P`, and only a reinstall runs the pacman hooks that put both back. When the upgrade was cut short while `pacman` unpacked the kernel package itself, that step fails or finds nothing to do, and `pacman -Dk` reports the description file of `linux-cachyos-<version>` as missing: run `rm -r /var/lib/pacman/local/linux-cachyos-<version>`, then `pacman -Syu --overwrite '/usr/lib/modules/*' linux-cachyos` in its place, and go on with `mkinitcpio -P`.
+**Boot failure.** Boot a live USB. Mount the installed root at `/mnt` and the ESP at `/mnt/boot`. If `/boot` is a symlink, mount the ESP at its target under `/mnt`, such as `/mnt/efi`. Confirm both mounts, then use `arch-chroot /mnt` and start fish inside the installed system.
+
+> [!CAUTION]
+> Check for active package managers and image builds first. Never remove an active lock. Only a confirmed stale lock warrants the following command.
+
+```fish
+# DANGER: Skip this command unless you have confirmed the lock is stale.
+rm -f /var/lib/pacman/db.lck
+```
+
+Recreate the loader paths if needed. Without both the entries directory and `loader.conf`, `sdboot-manage gen` stops. The next full install restores the loader settings. An interrupted upgrade can leave kernel images or presets missing. Reinstalling the kernels reruns the package hooks that restore them.
+
+```fish
+mkdir -p /boot/loader/entries
+touch /boot/loader/loader.conf
+pacman -Syu (cat /usr/lib/modules/*/pkgbase)
+```
+
+If the reinstall fails or finds nothing to do, check `pacman -Dk`. An interruption during unpacking can leave the description file for `linux-cachyos-<version>` missing. **Only for that diagnosis**, back up the affected database directory and replace `<version>` with the exact damaged version before using this alternative repair.
+
+```fish
+# DANGER: Remove only the confirmed damaged record after backing it up.
+rm -r '/var/lib/pacman/local/linux-cachyos-<version>'
+# DANGER: This permits replacement of files under /usr/lib/modules.
+pacman -Syu --overwrite '/usr/lib/modules/*' linux-cachyos
+```
+
+Only after a successful reinstall, rebuild the images and entries. Check the results and the referenced files before rebooting.
+
+```fish
+mkinitcpio -P && sdboot-manage gen && bootctl --graceful update
+```
 
 **PipeWire permission denied** — `sudo usermod -aG realtime $USER`, then log in again; the `realtime` group comes from `realtime-privileges`.
 
@@ -303,11 +347,19 @@ Multi-thread gains flatten past ~85 W. Under `Advanced → AMD CBS → SMU Commo
 
 There is no automated uninstaller. Use [Managed Files](#managed-files) as the rollback reference.
 
-1. **Unmask units** — `sudo systemctl unmask` all 11, listed in [Units](#units). Unmask the Avahi pair to restore mDNS. If ufw was the firewall before ry-install (the CachyOS installer enables it), also run `sudo ufw enable`: ry-install's `ufw --force disable` set `ENABLED=no` in `/etc/ufw/ufw.conf`, so without it the unmasked `ufw.service` loads no rules, and once step 2 disables nftables no firewall comes up at boot.
-2. **Remove configs** — `sudo systemctl disable --now nftables` first, or its unit fails once the ruleset is gone. Then `sudo rm` the 11 system files and `rm` the 3 user files, and run `systemctl --user restart wireplumber.service`; step 3 reverts the 4 boot files. Three of the 11 come from packages: `sudo pacman -S bluez cpupower nftables` puts back their stock `/etc/bluetooth/main.conf`, `/etc/default/cpupower-service.conf`, and `/etc/nftables.conf`; leave out a package that is not installed, and `nftables` if step 4 removes it.
-3. **Revert boot files and fstab** — restore `/boot/loader/loader.conf`, `/etc/kernel/cmdline`, `/etc/sdboot-manage.conf`, `/etc/mkinitcpio.conf`, and `/etc/fstab` from their matching `~/ry-install/backups/*.ry.orig` copies, else `*.ry.bak`, where present, but `sudo rm` each one whose name there has a `.ry.absent` marker, even with a `.ry.bak` beside it (it did not exist before ry-install, so that copy is ry-install's own file), except that step 5 needs `loader.conf` and `mkinitcpio.conf`: keep a marked `loader.conf` and edit it by hand, and after removing a marked `mkinitcpio.conf`, put back the package default with `sudo pacman -S mkinitcpio`. Then delete the backups; older deployments keep the copies beside each file. On a deployment from before 7.309.0, or after a `WARN` that the marker failed, a boot file ry-install created has no marker, and its `.ry.orig` holds ry-install's own content: treat such a file (typically `/etc/kernel/cmdline`) as marked rather than restore it. On a host first deployed before 7.309.0, any other `.ry.orig` or `.ry.bak` can hold ry-install's own earlier content too, namely wherever ry-install had already written the file when the copy was taken, so check a copy before restoring it: profile values in it, such as `KERNEL_PARAMS` tokens in `LINUX_OPTIONS`, give it away. For such a file, `sudo rm` `/etc/sdboot-manage.conf` or `/etc/mkinitcpio.conf` and reinstall its package (`sudo pacman -S systemd-boot-manager` or `mkinitcpio`) to put back the package default; edit `/etc/fstab`, `/etc/kernel/cmdline`, or `loader.conf` back by hand instead, and never remove `loader.conf`, without which step 5's `sdboot-manage gen` stops, or `/etc/fstab`.
-4. **Reverse packages** — optional, except that a restored `HOOKS` that lists `plymouth`, as the CachyOS installer writes it, needs `sudo pacman -S --needed plymouth` or the hook dropped from that line: else step 5's `mkinitcpio -P` fails, its `&&` skips `sdboot-manage gen`, and the boot entries keep the profile's kernel options. `sudo pacman -Syu --needed` the Remove-list members the install removed, which the install logs' `PKG_REMOVE_BATCH_OK`, `PKG_REMOVE_BATCH_GONE`, `PKG_REMOVE_OK`, and `PKG_REMOVE_CASCADE_OK` lines name (the run summary gives only a count), `sudo pacman -Rsu --print` the Install list to preview, then `sudo pacman -Rnsu` it, leaving out of both a member installed before ry-install (the run's `installed` lines in `/var/log/pacman.log` name those it added); the install marked every installed member explicit, so `sudo pacman -D --asdeps` one that was a dependency before, such as `nftables` (`iptables` requires it); `-u` skips any member another package still requires, such as `pipewire-jack` for `ffmpeg` and `lm_sensors` for `mesa`. Then `sudo pacman -S` what a conflict swap removed, such as `jack2`, named after `removed` in a `PKG_CONFLICT_SWAP_OK` line, or in the `PKG_CONFLICT_SWAP_FAIL`, `_LAPSE`, or `_NORUN` line of a swap that failed past the removal. Keep the Vulkan drivers; all three lists are in [Packages](#packages).
-5. **Rebuild from the reverted files, then reboot** — run the command after this list, then `sudo systemctl reboot`. Its `env -C /` is for a directory root may not enter, such as your own `sshfs` mount, in which `mkinitcpio` fails; its `LC_ALL=C.UTF-8` is for a multibyte locale that is not UTF-8, such as `ja_JP.EUC-JP`, in which `sdboot-manage gen` finds no kernel to write an entry for.
+1. **Restore firewall coverage.** Use `sudo systemctl unmask` with the 11 units under [Units](#units). Include both Avahi units to restore mDNS. If UFW protected the host before installation, run `sudo ufw enable`. CachyOS normally enables it, but the installer ran `ufw --force disable` and set `ENABLED=no` in `/etc/ufw/ufw.conf`. Unmasking `ufw.service` alone leaves it with no rules to load. Confirm replacement firewall coverage before disabling nftables.
+2. **Remove managed configuration.** Back up local changes. Run `sudo systemctl disable --now nftables` before removing its ruleset to prevent a failed unit. Remove only the 11 [system files](#system) with `sudo rm` and the three [user files](#user) with `rm`. Run `systemctl --user restart wireplumber.service`. Leave the four boot files for step 3.
+   - Restore the stock `/etc/bluetooth/main.conf`, `/etc/default/cpupower-service.conf` and `/etc/nftables.conf` with `sudo pacman -S bluez cpupower nftables`. Omit any package that is absent. Omit `nftables` if step 4 will remove it.
+3. **Restore boot files and fstab.** Never remove `/etc/fstab` or `/boot/loader/loader.conf`. Step 5 needs the loader configuration and `/etc/mkinitcpio.conf`. Inspect the [four boot files](#boot) and fstab against `~/ry-install/backups/`. Older deployments can have backups beside each file. Keep the backups until you verify recovery, then remove obsolete copies.
+   - **Absent marker.** A `.ry.absent` marker takes priority over a `.ry.bak`. The installer created the file and a later backup contains the profile. Edit a marked `loader.conf` in place. For another marked boot file, use `sudo rm` only on that confirmed path. After removing a marked `mkinitcpio.conf`, reinstall the default with `sudo pacman -S mkinitcpio`.
+   - **No marker.** Restore the matching `*.ry.orig`, or `*.ry.bak` if the original is unavailable. Before 7.309.0, or after a warning about marker creation, an installer-created file such as `/etc/kernel/cmdline` may lack a marker. Treat it as marked even if an original copy exists.
+   - **Older deployments.** On hosts first deployed before 7.309.0, either backup may contain the profile itself. Look for `KERNEL_PARAMS` tokens in `LINUX_OPTIONS`. If needed, remove only the affected profile copy of `/etc/sdboot-manage.conf` or `/etc/mkinitcpio.conf` and restore the default with `sudo pacman -S systemd-boot-manager` or `sudo pacman -S mkinitcpio`, respectively. Revert `/etc/fstab`, `/etc/kernel/cmdline` or `loader.conf` by hand where appropriate.
+4. **Reverse package changes.** Most package changes are optional to reverse. Check the restored `HOOKS` array before rebuilding. The CachyOS installer includes `plymouth` by default. If it is listed, run `sudo pacman -S --needed plymouth` or remove that hook from the line. Otherwise `mkinitcpio -P` fails, the `&&` chain skips `sdboot-manage gen` and the boot entries retain the profile’s kernel options.
+   - Restore only the `PKGS_DEL` members the installer removed. Use `sudo pacman -Syu --needed` followed by the affected names. The run summary gives only a count. Find names in the install log records `PKG_REMOVE_BATCH_OK`, `PKG_REMOVE_BATCH_GONE`, `PKG_REMOVE_OK` and `PKG_REMOVE_CASCADE_OK`.
+   - Use the run’s `installed` lines in `/var/log/pacman.log` to identify additions from `PKGS_ADD`. Exclude preexisting packages from both commands. Preview the filtered list with `sudo pacman -Rsu --print`. Review every target before using `sudo pacman -Rnsu` with the same list. The `-u` flag skips packages still required, such as `pipewire-jack` for `ffmpeg` or `lm_sensors` for `mesa`.
+   - The installer marked every installed `PKGS_ADD` member explicit. To restore the previous status of a dependency, run `sudo pacman -D --asdeps` followed by its name. One example is `nftables`, which `iptables` requires.
+   - Use `sudo pacman -S` to restore displaced packages such as `jack2`. Find names after `removed` in `PKG_CONFLICT_SWAP_OK` or, for swaps that failed after removal, `PKG_CONFLICT_SWAP_FAIL`, `PKG_CONFLICT_SWAP_LAPSE` or `PKG_CONFLICT_SWAP_NORUN`. Keep both Vulkan drivers. See [Packages](#packages) for all three lists.
+5. **Rebuild and verify.** Run the command below. `env -C /` starts `mkinitcpio` in `/` to avoid directories that root cannot enter, such as your own `sshfs` mount. `LC_ALL=C.UTF-8` lets `sdboot-manage gen` find kernels even under a multibyte locale such as `ja_JP.EUC-JP`. Verify the rebuilt images and boot entries. Run `sudo systemctl reboot` only after every step succeeds.
 
 ```fish
 sudo env -C / mkinitcpio -P && sudo LC_ALL=C.UTF-8 sdboot-manage gen && sudo bootctl --graceful update

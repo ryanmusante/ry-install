@@ -7,6 +7,22 @@ Versioning is MAJOR.MINOR.PATCH. The history before 7.308.0 is condensed, so
 not every release before it has an entry. A release that was not published by
 itself has the date and the link of the next one.
 
+## Unreleased
+
+### Added
+
+- Link the [installation and recovery guide](README.pdf) from the README.
+- Diagram the checks and rebuild paths for single boot-file updates.
+- Add a recovery table for failed or skipped upgrades, including the case
+  where no pre-upgrade snapshot exists.
+
+### Changed
+
+- Clarify when sudo can prompt, how package conflicts are resolved and how
+  the installer and verifier handle session variables.
+- Place boot-entry backup and stale-lock checks before recovery commands.
+  Explain how to protect the loader configuration and fstab during rollback.
+
 ## [7.312.0] - 2026-12-22
 
 ### Added

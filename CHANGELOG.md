@@ -3,18 +3,44 @@
 All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
-Versions are MAJOR.MINOR.PATCH. The history before 7.308.0 is condensed. A
-release that was not published on its own has the date and link of the next
-one.
+Versions are MAJOR.MINOR.PATCH. The history before 7.308.0 is condensed: not
+every release has an entry, and 7.99.1 covers all releases up to it. A release
+that was not published on its own has the date and link of the next one.
+
+## [Unreleased]
+
+### Changed
+
+- Make the [guide](README.pdf) a PDF/X-4 file for print, with page numbers in
+  place of links.
+- Use the terms full install and boot loader throughout the README and the
+  guide.
+
+### Fixed
+
+- Say in the README and the guide that settings for LE Audio and IPv6 rules
+  belong in the generators of both scripts, as the installer overwrites a hand
+  edit.
+- Correct the README and the guide on kernels without a `modules.dep.bin` or
+  with a damaged pacman record, and cover `linux-cachyos-lts` in the repair.
+- Say that a rerun does not repeat a restart that failed in a completed full
+  install.
+- Name `networkmanager` among the packages that ry-install does not add.
+- Complete the steps for a new boot file and for a dropped managed file.
+- Correct the README on package managers at work during a run, the run summary
+  and the startup checks behind exit `3`.
+- Correct and shorten entries of this changelog.
 
 ## [7.313.0] - 2026-12-30
 
 ### Added
 
-- Link the [installation and recovery guide](README.pdf) from the README.
-- Diagram the checks and rebuild paths for single boot-file updates.
-- Add a recovery table for failed or skipped upgrades, including the case
-  where no pre-upgrade snapshot exists.
+- Add an [installation and recovery guide](README.pdf) in place of the PDF copy
+  of the README.
+- Give the guide a diagram of the checks and rebuild paths for single boot-file
+  updates.
+- Give the guide a recovery table for failed or skipped upgrades, including the
+  case where no pre-upgrade snapshot exists.
 - Name `sudo eac-setup` as a manual step when a rebuild leaves
   `linux-cachyos-eac` without its boot entry.
 - Say after `--install-file /etc/kernel/cmdline` that a UKI set up with
@@ -28,7 +54,7 @@ one.
 - Accept `:`, `/`, `@`, `+` and `%` in `KERNEL_PARAMS`, as in
   `usbcore.quirks=0bda:8153:k`.
 - Fit the run summary to terminals of 64 to 94 columns.
-- Print the reason of a usage error below the help text, where a short
+- Print the reason for a usage error below the help text, where a short
   terminal still shows it.
 - Report the regulatory domain as requested, not as set, because the kernel or
   the Wi-Fi driver can ignore the request.
@@ -44,32 +70,35 @@ one.
   limits, lapses and skips under matching keys.
 - Write sizes and times alike in all messages, such as `2 GiB`, `7200 s` and
   `41m 53s`.
-- Give plain reasons and current names in messages, and say in the warnings
+- Give plain reasons, not internal names, in messages, and say in the warnings
   about a failed nftables or udev step after `--install-file` that the file is
   deployed.
-- Ask to turn off automatic suspend before a first run.
+- Ask in the README and the guide to turn off automatic suspend before a first
+  run.
 - Shorten this changelog to one short entry for each notable change.
 - Give the README the same structure, terms and formatting as the READMEs of
   ry-verify and gtr9-postboot-log-analysis.
 - Clarify when sudo can prompt, how package conflicts are resolved and how the
   installer and verifier handle session variables.
-- Place boot-entry backup and stale-lock checks before recovery commands.
-  Explain how to protect the loader configuration and fstab during rollback.
+- Place boot-entry backup and stale-lock checks before recovery commands, and
+  explain how to protect the loader configuration and fstab during rollback.
 - Keep commands in the running text of the guide on one line, so that they
   copy in one piece.
-- Document where a new managed file may live and which lists name it.
+- Document where a new system file belongs and which lists name a new managed
+  file.
 
 ### Fixed
 
-- Leave `commit=` out of the fstab row of an ext4 mount without a journal,
-  which the kernel would refuse, and add none while the disk is not attached.
+- Leave `commit=`, which the kernel would refuse there, out of the fstab row
+  of an ext4 mount without a journal, and add none while the disk is not
+  attached.
 - Install the successor of a package that an interrupted or failed upgrade had
   already removed, or print the command for it.
-- Print the command for what a failed conflict swap left out.
+- Print the command for what a failed package replacement left out.
 - Run `pacman -Syu` in every full run, also with an empty `PKGS_ADD`.
 - Show the update notice of CachyOS's pacman, which it prints only once.
 - Reinstall a kernel that a full disk or a power loss left with an empty
-  pacman record, instead of ending every rerun with exit `3`.
+  pacman record.
 - Print a kernel repair that can be repeated after a failed download, and ask
   for `pacman -U` for kernels that no repository has.
 - Exit `4` if systemd-boot is not on the ESP after a rebuild, and start the
@@ -78,8 +107,9 @@ one.
   one, and print the command that replaces it.
 - Exit `4` also when `/boot` still holds the previous kernel and
   `kernel-modules-hook` kept its modules.
-- Exit `4` also when an installed kernel has lost its module tree or its
-  `pkgbase` file, and print the command that reinstalls it.
+- Exit `4` also when an installed kernel has lost its module tree, its
+  `pkgbase` or its `modules.dep.bin`, and print the command that reinstalls
+  it.
 - Stop refusing to install (exit `3`) because of a leftover module tree of a
   removed or upgraded kernel.
 - Stop advising to reinstall a healthy kernel that is built as a UKI, and say
@@ -96,32 +126,30 @@ one.
 - Exit `3`, not `4`, when the packages to add fit only into the blocks that
   ext4 reserves for root.
 - Refuse to run a step while `/tmp` is full, and report `WARN` when it fills
-  up during one, instead of losing the errors.
+  up during one.
 - Show which package makes pacman refuse an upgrade, a replacement or a
   removal.
 - Stop treating an unreadable package file as an interrupted transaction.
-- Count a command that Ctrl-\ ends as failed, instead of ending the whole run
-  without cleanup or `DO NOT REBOOT`.
+- Count a command that Ctrl-\ ends as failed, and go on with the run.
 - Print `DO NOT REBOOT` on the terminal also when stderr has no reader left,
   as after a Ctrl-C that also ends `tee`.
-- Print no `DO NOT REBOOT` after the end of a run that the pacman lock check
-  stopped, and keep sudo's session markers out of that banner.
+- Print no `DO NOT REBOOT` when a signal arrives just as the pacman lock check
+  ends a run, and keep sudo's session markers out of that banner.
 - Restore `mkinitcpio.conf` also when another Ctrl-C stops the check for its
   snapshot, and remove temporary files after a further Ctrl-C too.
 - Show a `WARN` when no snapshot of `mkinitcpio.conf` could be made, and name
-  a lapsed sudo credential that stops its restore.
+  a lapsed sudo cache that stops its restore.
 - Back up a boot file or `/etc/fstab`, or show a `WARN`, even when a single
   `sudo` check fails.
 - Remove what a killed run left in `~/ry-install` or in a configuration
   directory that is a symlink.
 - Restart systemd-resolved after repairing the mode of a drop-in that it could
-  not read.
+  not read, and report `WARN` when it cannot read the drop-in directory.
 - Keep renewing the sudo credential after a renewal that fails for a moment,
   such as while pacman replaces a library that sudo needs.
-- Load only the managed sysctl file after `--install-file`; reloading every
-  sysctl file reset `vm.swappiness` from `150` to `100` until the next boot.
-- Report `WARN` after `--install-file` when the kernel lacks a sysctl key,
-  instead of calling it applied.
+- Load only the managed sysctl file after `--install-file`, so that other
+  settings such as `vm.swappiness` keep their values.
+- Report `WARN` after `--install-file` when the kernel lacks a sysctl key.
 - Disable UFW again when it was enabled by hand after an earlier install.
 - Suggest `systemctl unmask` for a masked `nftables.service` that leaves the
   firewall live only until the reboot, and a reinstall of `nftables` for a
@@ -149,26 +177,27 @@ one.
 - Ignore functions in your fish configuration that watch a variable such as
   `PATH`, `HOME` or `PWD`, and keep `PATH` as set when `fish_add_path` runs in
   another shell.
-- Stop runs from hanging on a terminal under a umask such as `0277`.
+- Stop runs from hanging on a FIFO in a kernel's module directory, or on a
+  terminal under a umask such as `0277`.
 - Compare managed files correctly under a small stack limit, where `wc`
   crashes.
 - Name sudo's own refusal, not the lecture or a warning about a sudoers file
   that sudo prints first.
-- Recognize a lapsed sudo credential also behind a complaint about a sudoers
-  file, instead of retrying the upgrade with `-Syyu`.
+- Recognize a lapsed sudo cache also behind a complaint about a sudoers file.
 - Show control characters in the help's usage line as `?` too.
 - Keep messages readable beside the progress bar in a mosh session.
 - Color the labels of argument errors, lock errors and the closing `Log file:`
   line on a terminal, like those of other messages.
 - Say in `--help` and the README that `RY_RUN_TIMEOUT` does not cover queries
   such as `pacman -Q`.
-- Name the CPU governor to set for `amd_pstate=passive` and `guided`.
-- Pin FSR 4 version `4.1.1` in the example, as `4.0.0` does not run on this
-  GPU.
-- Correct the boot recovery steps for a lost boot loader or `zlib`, an empty
-  preset, a damaged kernel record and a kernel that no repository has.
-- Keep `/etc/kernel/cmdline`, which the CachyOS installer writes, on uninstall
-  unless a marker or `WARN` names it.
+- Document the CPU governor to set for `amd_pstate=passive` and `guided`.
+- Correct the FSR 4 example in the README and the guide to version `4.1.1`, as
+  `4.0.0` does not run on this GPU.
+- Correct the documented boot recovery steps for a lost boot loader or `zlib`,
+  an empty preset, a damaged kernel record and a kernel that no repository
+  has.
+- Correct the uninstall steps to keep `/etc/kernel/cmdline`, which the CachyOS
+  installer writes, unless a marker or `WARN` names it.
 - Correct the README and the guide on pending restarts, exit `5`, the space
   check, closed terminals, `split_lock_detect=off`, `amd_iommu=off` and the
   keys that `systemd-boot-manager` 26 ignores.
@@ -258,7 +287,7 @@ one.
 
 - Mask `ufw.service` only once the nftables ruleset is live and
   `nftables.service` enabled; otherwise report `WARN`, even without an active
-  ufw.
+  UFW.
 - Treat a dormant `inet filter` table as no firewall; the installer reloads
   it, and the verifier reports `FAIL` or drift.
 - Refuse log and backup directories in `~/ry-install` that another user owns
@@ -622,7 +651,8 @@ one.
 - Keep the restored `mkinitcpio.conf` in place when the write ahead of the
   upgrade failed.
 - Report `FAIL` for the fstab step when `/etc/fstab` cannot be scanned.
-- Stop failing the boot sanity check on an entry name that ends in `..`.
+- Stop failing the boot sanity check on a kernel or `initrd` file name that
+  ends in `..`.
 - Show a `WARN` on the terminal when a `.ry.bak` copy fails.
 - Name the lapsed sudo cache when it stops a file write before the temporary
   copy is made.
@@ -763,7 +793,7 @@ one.
 
 - Add the Keychron Q0 HE (`0x3434/0x0b00`) to
   `SDL_GAMECONTROLLER_IGNORE_DEVICES`.
-- Have libinput ignore the Xbox Wireless Controller, set in
+- Have libinput ignore the Xbox Wireless Controller through a rule in
   `99-ry-perf.rules`.
 
 ## [7.247.0] - 2026-10-15
@@ -1359,7 +1389,8 @@ one.
   `findmnt` checks.
 - Run the follow-up step of a file after `--install-file` deploys it.
 
-[7.313.0]: https://github.com/ryanmusante/ry-install/compare/50e93471f2a2e4441f1c730e949d6f58f097c2e4...HEAD
+[Unreleased]: https://github.com/ryanmusante/ry-install/compare/73920cb82df3e505e54d572396bda17351a078f2...HEAD
+[7.313.0]: https://github.com/ryanmusante/ry-install/compare/50e93471f2a2e4441f1c730e949d6f58f097c2e4...73920cb82df3e505e54d572396bda17351a078f2
 [7.312.0]: https://github.com/ryanmusante/ry-install/compare/484f3d16459c77a0d9546f2469a4f93037932c33...50e93471f2a2e4441f1c730e949d6f58f097c2e4
 [7.311.0]: https://github.com/ryanmusante/ry-install/compare/2256d2295892c5ae8ea0cb03c17a36ceceb96ee8...484f3d16459c77a0d9546f2469a4f93037932c33
 [7.310.0]: https://github.com/ryanmusante/ry-install/compare/bbbb37e4e087f1f4f27384d9691a67b4265b059d...2256d2295892c5ae8ea0cb03c17a36ceceb96ee8

@@ -4,12 +4,12 @@
 
 ry-install deploys a tuned CachyOS profile on the Beelink GTR9 Pro (Ryzen AI Max+ 395, gfx1151, Strix Halo). An unattended, idempotent run of `ry-install.fish` manages 18 [configuration files](#managed-files), masks and enables systemd units, installs and removes packages with pacman and updates `/etc/fstab`. Use [ry-verify](https://github.com/ryanmusante/ry-verify) to audit the system after rebooting.
 
-**Inside the PDF.** Use the diagram in section 3 to trace a single boot-file update. Section 7 covers snapshot recovery, and sections 14 and 15 cover boot repair and manual rollback.
+**Inside the PDF.** Use the diagram in section 3 to trace a single boot-file update. Section 7 covers snapshot recovery, and sections 14 and 15 cover boot repair and manual rollback. The guide is a PDF/X-4 file for print, so page numbers and bookmarks take the place of links.
 
 ## Quick Start
 
 > [!WARNING]
-> Check the [requirements](#requirements) and [package removals](#packages) first. This unattended install **removes packages**. It also deletes [boot entries](#bootloader-keys) of other operating systems and any you added by hand. Back them up before running it.
+> Check the [requirements](#requirements) and [package removals](#packages) first. This unattended install **removes packages**. It also deletes [boot entries](#boot-loader-keys) of other operating systems and any you added by hand. Back them up before running it.
 >
 > Run the script as your regular user. Use `sudo -v` to cache credentials. Never launch the script itself with `sudo`.
 >
@@ -40,7 +40,7 @@ sudo -v
 | BIOS | Flat 85 W ceiling and `TjMax = 90 °C`. See [BIOS](#bios). |
 | Privileges | Run as a regular user with sudo rights and cache credentials with `sudo -v`. The installer renews the cache every 30 seconds. |
 | Tools | GNU coreutils, `sh`, `findmnt`, `awk`, `grep`, `find`, `cmp`, `curl`, `getent`, `pacman`, `mkinitcpio`, `sdboot-manage`, `bootctl` and `systemctl`. |
-| Packages | `cpupower` and `bluez`, which the CachyOS installer selects by default and ry-install does not add. Without one, the installer skips its unit with a `WARN`. |
+| Packages | `networkmanager`, `cpupower` and `bluez`, which the CachyOS installer selects by default and ry-install does not add. Without one, the installer skips its unit with a `WARN`. |
 
 **Package space.** On an up-to-date system with the default CachyOS KDE packages, a first run downloads about 2 GiB that stay in the pacman cache and installs about 7.5 GiB more. If the missing packages and their dependencies do not fit, the run exits `3`. This check is skipped on Btrfs and does not count the updates that `pacman -Syu` installs in the same run. If those do not fit, the run exits `4`.
 
@@ -53,7 +53,7 @@ sudo -v
 > [!CAUTION]
 > A single boot-file update runs the rebuild sequence even if the file is unchanged. A failed dependency, ESP or pacman lock check stops the update before writing (exit `3`). A write or readback error stops it before the rebuild (exit `1`). **Resolve any boot-critical failure (exit `4`) before rebooting.**
 >
-> Keep other package managers closed during both full and single-file installs. Their hooks can build the same images. If a package manager is already active, the installer refuses to start `mkinitcpio -P`. If a transaction overlaps that build, the installer rejects the images. Both cases exit `4`.
+> Keep other package managers closed during both full and single-file installs. Their hooks can build the same images. If one is active when `mkinitcpio -P` is due, the installer does not start the build. If a transaction overlaps that build, the installer rejects the images. Both cases exit `4`.
 
 | Invocation | Behavior |
 |---|---|
@@ -65,7 +65,7 @@ The run exits `2` if you add a positional argument or use ry-verify's `--verify`
 
 Each run that passes argument parsing, other than `--help` and `--version`, writes one JSONL log (`0600`) to `~/ry-install/logs/YYYY-MM-DD/MODE-YYYYMMDD-HHMMSS±ZZZZ-PID.jsonl`, where `MODE` is `install` or `install-file`.
 
-Each step gets one row in the run summary, with one of these results:
+In a full install, each step gets one row in the run summary, with one of these results:
 
 | Result | Meaning |
 |---|---|
@@ -84,7 +84,7 @@ Each step gets one row in the run summary, with one of these results:
 | `1` | A failed install step, or a single file that could not be written or read back. A sourced or piped run, refused before it reads any option. Help or version output lost to a full or broken stdout. |
 | `2` | Invalid arguments or a run as root. Check for a repeated `--install-file` or a path that is relative or not managed. |
 | `3` | A prerequisite or configuration check failed. See [Diagnose Exit 3](#diagnose-exit-3). |
-| `4` | **Do not reboot** until you resolve the cause. The boot rebuild or its checks failed, or another package manager interfered. In a full run, an earlier package or boot-file failure can also block the rebuild. |
+| `4` | **Do not reboot** until you resolve the cause. The boot rebuild or its checks failed, or another package manager interfered. In a full install, an earlier package or boot-file failure can also block the rebuild. |
 | `5` | Another live instance holds or is reclaiming the lock, or the lock names no PID, as after a crash. If no instance is running, remove the lock with the command in the `[ERR]` line. The lock is in `~/ry-install`, so it does not exclude a run under another user or `HOME`. |
 | `128+N` | Signal `N` ended the run. HUP (`129`), INT (`130`), ABRT (`134`) and TERM (`143`) allow cleanup. Other fatal signals, including KILL (`137`) and USR1 (`138`), skip cleanup and warnings. |
 
@@ -92,12 +92,12 @@ After a failed single-file write or readback, nothing was rebuilt. Retry it or c
 
 ### Diagnose Exit 3
 
-- **Startup.** Check the fish version, `regex-easyesc`, conflicting universal variables, `HOME`, `~/ry-install`, `/tmp`, root UUID, root layout, hardware and embedded values.
+- **Startup.** Check the fish version, `regex-easyesc`, conflicting universal variables, GNU coreutils, `find`, `sh`, `HOME`, `~/ry-install`, `/tmp`, root UUID, root layout, hardware and embedded values.
 - **Preflight.** Check the sudo credential, dependencies, systemd, disk space, ESP, pacman lock, network and configuration.
 
 ### Interrupted Runs
 
-Cleanup waits until the current command ends. A terminal Ctrl-C reaches that command too, while a `kill` of the ry-install process alone does not. Do not press Ctrl-C while pacman installs packages. Pacman then stops after the current one, and a library that `sudo` and `pacman` need can be missing. The run prints **DO NOT REBOOT** and recovery steps if the signal lands during a pacman transaction or the boot rebuild. It also does so after a package or boot failure that is still open. Ctrl-\ ends only the current command, which then counts as failed, and the run goes on.
+Cleanup waits until the current command ends. A terminal Ctrl-C reaches that command too, while a `kill` of the ry-install process alone does not. Do not press Ctrl-C while pacman installs packages. Pacman then stops after the current one, and a library that `sudo` and `pacman` need can be missing. The run prints `DO NOT REBOOT` and recovery steps if the signal lands during a pacman transaction or the boot rebuild. It also does so after a package or boot failure that is still open. Ctrl-\ ends only the current command, which then counts as failed, and the run goes on.
 
 Closing the terminal ends the run too, and its last messages reach only the JSONL log. If sudo requires a password, the cached credential ends with the terminal, so the run cannot restore the original `mkinitcpio.conf` after a cut-off upgrade. Rerun the installer before you reboot.
 
@@ -153,7 +153,7 @@ See section 7 of the [guide](README.pdf) for every check and special case.
 1. **Preflight.** Run the Preflight checks listed under [Diagnose Exit 3](#diagnose-exit-3). The first failed check exits `3`. The network check runs as root, like pacman, so a proxy set only in your shell does not count. A missing time sync only shows a `WARN`.
 2. **Packages.** Deploy `mkinitcpio.conf` ahead of the upgrade, run `pacman -Syu`, install missing members of `PKGS_ADD` and `EXPECTED_VULKAN_PKGS`, then refresh `updatedb` and `pkgfile`. An update notice of CachyOS's pacman appears as a `WARN`, because pacman shows each notice only once.
    - **Conflicts.** The installer replaces a [conflicting package](#packages) after `-Syu`. The summary names every package removed this way.
-   - **Partial installations.** Pacman can record a package as installed even if some files could not be written, for example on a full disk. The installer reinstalls that exact version. If it cannot, the `Packages: pacman -Syu` row shows `FAIL` and the installer prints manual repair instructions. If pacman's record of a kernel is empty too, as after a full disk or a power loss, Preflight shows a `WARN` and the run goes on to reinstall it. With a whole record but no `modules.dep` or `amdgpu`, the run exits `3`.
+   - **Partial installations.** Pacman can record a package as installed even if some files could not be written, for example on a full disk. The installer reinstalls that exact version. If it cannot, the `Packages: pacman -Syu` row shows `FAIL` and the installer prints manual repair instructions. If pacman's record of a kernel is empty too, as after a full disk or a power loss, the run goes on to reinstall it, with a `WARN` in Preflight if its `modules.dep.bin` or `amdgpu` is missing. With any other record, such a kernel ends the run with exit `3`.
    - **Interrupted replacements.** Pacman removes a replaced package before it installs the new one. If it stops in between, the installer adds the new package in its next upgrade pass. If the package is still missing at the end, the `Packages: pacman -Syu` row shows `FAIL` and the installer prints the command that installs it. After a power loss or a kill, the next run only names what pacman's log shows as missing, in a `WARN` with the command that installs it.
    - **Snapshot recovery.** If `-Syu` fails, cannot start or is cut short by a signal, the installer restores `mkinitcpio.conf` as the run found it. If that fails too, it names the snapshot in `/run/ry-install` or the `.ry.bak` copy. Restore that by hand before you reboot. If no snapshot could be made, a `WARN` says so and the new file stays. The old one is then in the `.ry.bak` copy. If a power loss ended an earlier first run before `-Syu`, the run already found the profile's file. The original is then `_etc_mkinitcpio.conf.ry.orig` in `~/ry-install/backups/`.
 3. **Configuration.** Deploy each of the 18 embedded files atomically. If `-Syu` removed the running kernel's modules and `nft -c` fails, the installer withholds `/etc/nftables.conf` and marks `Configuration: file deployment` as `FAIL`. Confirm that the boot rebuild completed, reboot, then rerun the installer.
@@ -167,7 +167,7 @@ See section 7 of the [guide](README.pdf) for every check and special case.
 5. **Boot.** Run `mkinitcpio -P`, `sdboot-manage gen` and `bootctl --graceful update`. Then check the boot loader, the images, the boot entries and the files of each installed kernel.
 6. **Finalize.** Reload the user manager, reapply PowerDevil settings, restart WirePlumber, trim the package cache with `paccache -rk2` and `paccache -ruk0`, then restart NetworkManager. That restart waits for the next boot while Wi-Fi carries, or may carry, the default route.
 
-**Pending restarts.** `~/ry-install/pending-apply` records restarts and reloads that a run still owes. An `--install-file` of the affected file makes them unless a reboot already has. So does the next full run, but it leaves NetworkManager-dispatcher, Bluetooth, cpupower, sysctl and udev changes for the reboot that follows.
+**Pending restarts.** `~/ry-install/pending-apply` records the restarts and reloads still owed by an `--install-file` that could not make them, or by a full install that stopped before Finalize or put off the NetworkManager restart. An `--install-file` of the affected file makes them unless a reboot already has. So does the next full install, but it leaves NetworkManager-dispatcher, Bluetooth, cpupower, sysctl and udev changes for the reboot that follows. A full install that reaches Finalize leaves a failed restart to the reboot, and a rerun skips it.
 
 ## Safety and Reliability
 
@@ -192,10 +192,10 @@ All tunables are `set -g` globals. Edit both scripts, then rerun ry-install or u
 
 **Managed files.** Each managed file is an element of `SYSTEM_DESTINATIONS` or `USER_DESTINATIONS`. When you add or drop one, update that array's pin and `_RY_MANAGED_FILE_COUNT` in both scripts. A wrong total exits `3` with `_RY_MANAGED_FILE_COUNT drift`. In `ry-install.fish`, keep `_RY_POST_HOOKS` and its pin aligned, one entry per file in the same order.
 
-- **New file.** Keep a new system file below `/etc` or `/boot`, because both scripts read any other path without root. Add its `_content_*` generator to both scripts. In `ry-install.fish`, add a `_post_<tag>` handler unless a tag fits. If the new handler applies the file at once, add its tag to the list in `_pending_apply_save`, and let the handler call `_pending_apply_drop "$target"` once the file is applied. Without the tag, a failed apply is not repeated. Without the call, a successful one is. Also add a `_rvc_dispatch` case unless one matches the path or the file has a `[Section]` header. For a boot file, use the tag `boot` if the boot images must be rebuilt, else `loader`, not a tag of its own, and add its path to `_RY_BOOT_CRITICAL_DSTS` in both scripts.
-- **Dropped file.** Delete its path and live-value checks from `ry-verify.fish`. Left in, they make `--verify` fail. Section 9 of the [guide](README.pdf) names the files you cannot drop.
+- **New file.** Keep a new system file below `/etc` or `/boot`, because both scripts read any other path without root. Add its `_content_*` generator to both scripts. In `ry-install.fish`, add a `_post_<tag>` handler unless a tag fits. If the new handler applies the file at once, add its tag to the list in `_pending_apply_save`, and let the handler call `_pending_apply_drop "$target"` once the file is applied. Without the tag, a failed apply is not repeated. Without the call, a successful one is. Also add a `_rvc_dispatch` case unless one matches the path or the file has a `[Section]` header. For a boot file, use the tag `boot` if the boot images must be rebuilt, else `loader`, not a tag of its own, and add its path to `_RY_BOOT_CRITICAL_DSTS` in both scripts. `_RY_BACKUP_TARGETS` copies that array, so raise both pins.
+- **Dropped file.** Remove the deployed copy by hand, because no run deletes it. Delete the file's path and live-value checks from `ry-verify.fish`. Left in, they make `--verify` fail. Section 9 of the [guide](README.pdf) names the files you cannot drop.
 
-### Bootloader Keys
+### Boot Loader Keys
 
 The `LOADER_` keys write `loader.conf` and the `SDBOOT_` keys `sdboot-manage.conf`.
 
@@ -328,7 +328,7 @@ The drop-in ships at priority `95`, after the vendor file `70-cachyos-settings.c
 wpctl settings --save bluetooth.autoswitch-to-headset-profile false
 ```
 
-**LE Audio.** It needs these two settings in `/etc/bluetooth/main.conf`. The profile sets neither, so the `bap_*` roles stay idle and audio plays over A2DP.
+**LE Audio.** It needs these two settings in `/etc/bluetooth/main.conf`. The profile sets neither, so the `bap_*` roles stay idle and audio plays over A2DP. To turn LE Audio on, add them to the `main.conf` generator of both scripts, because the installer overwrites a hand edit. Then redeploy the file with `--install-file`.
 
 ```ini
 [General]
@@ -341,7 +341,7 @@ KernelExperimental = 6fbaf188-05e0-496a-9885-d6ddfdb4e03e
 To add or drop a token, edit `KERNEL_PARAMS` and its `KERNEL_PARAMS:15` pin in both scripts. A token may hold ASCII letters, digits and `._,=:/@+%-`. Both scripts exit `3` for any other character. Then update the [Kernel Parameters](#kernel-parameters) list, the token count in [Managed Files](#managed-files) and each `KERNEL_PARAMS:15` quoted here and in ry-verify's README.
 
 - `iommu=pt` — Keeps the IOMMU on for the XDNA NPU, VFIO and SR-IOV, without DMA mapping overhead. If you use none of them, you can add `amd_iommu=off`, set `BLACKLIST_AMDXDNA` to `true` in both scripts and rerun, but that saves little more.
-- `ipv6.disable=1` — For dual stack, drop the token, add any service-specific IPv6 rules and rerun. The ruleset already accepts base ICMPv6, so NDP works. Without the token, ry-install and a full ry-verify audit show a `WARN` that starts with `Dual-stack`.
+- `ipv6.disable=1` — For dual stack, drop the token, add any service-specific IPv6 rules to the `/etc/nftables.conf` generator of both scripts and rerun. The ruleset already accepts base ICMPv6, so NDP works. Without the token, ry-install and a full ry-verify audit show a `WARN` that starts with `Dual-stack`.
 - `pcie_aspm.policy=performance` — Addresses Bluetooth reconnect and NVMe latency. Plain `pcie_aspm=off` only inherits the BIOS state.
 - `mt7925e.disable_aspm=1` — Pairs with the PCIe policy at the endpoint driver. Without it, coredumps are still reported on the Wi-Fi adapter. Drop either token to restore its default.
 - `LINUX_OPTIONS` — Read after `/etc/kernel/cmdline` by `systemd-boot-manager` 23 and later, so boot entries carry every managed token twice. That is harmless.
@@ -379,7 +379,7 @@ pacman -Syu (cat /usr/lib/modules/*/pkgbase)
 
 If a kernel came from no repository, pacman refuses the whole command. Leave out its name and reinstall that kernel with `pacman -U` and its package file.
 
-If the reinstall fails otherwise or finds nothing to do, look at the kernel's record in `/var/lib/pacman/local/linux-cachyos-<version>`. An interruption during unpacking can leave its files `desc` and `files` missing. A full disk or a power loss can leave them empty, which `pacman -Dk` does not report. **Only for that diagnosis**, replace `<version>` with the exact damaged version, then use this repair instead:
+If the reinstall fails otherwise or finds nothing to do, look at the kernel's record in `/var/lib/pacman/local/linux-cachyos-<version>`. An interruption during unpacking can leave its files `desc` and `files` missing. A full disk or a power loss can leave them empty, which `pacman -Dk` does not report. **Only for that diagnosis**, use this repair instead. Replace `<version>` with the exact damaged version and, for another kernel such as `linux-cachyos-lts`, the name in both commands:
 
 ```fish
 # Pacman needs both files, if only empty. Existing ones stay as they are.

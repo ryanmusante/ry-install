@@ -7,7 +7,7 @@ Versions are MAJOR.MINOR.PATCH. The history before 7.308.0 is condensed. A
 release that was not published on its own has the date and link of the next
 one.
 
-## [Unreleased]
+## [7.313.0] - 2026-12-30
 
 ### Added
 
@@ -15,9 +15,39 @@ one.
 - Diagram the checks and rebuild paths for single boot-file updates.
 - Add a recovery table for failed or skipped upgrades, including the case
   where no pre-upgrade snapshot exists.
+- Name `sudo eac-setup` as a manual step when a rebuild leaves
+  `linux-cachyos-eac` without its boot entry.
+- Say after `--install-file /etc/kernel/cmdline` that a UKI set up with
+  `default_uki=` in a mkinitcpio preset keeps its old command line until
+  `mkinitcpio -P` runs.
+- Warn before the upgrade if pacman's last transaction never finished, as after
+  a power loss, and name the packages it left out with the command for them.
 
 ### Changed
 
+- Accept `:`, `/`, `@`, `+` and `%` in `KERNEL_PARAMS`, as in
+  `usbcore.quirks=0bda:8153:k`.
+- Fit the run summary to terminals of 64 to 94 columns.
+- Print the reason of a usage error below the help text, where a short
+  terminal still shows it.
+- Report the regulatory domain as requested, not as set, because the kernel or
+  the Wi-Fi driver can ignore the request.
+- Count the dependencies that go with the removed packages in the summary, and
+  document that they and their configuration files go.
+- Suggest the `realtime` group only to users who do not already have realtime
+  priority through the `audio` group.
+- Point the summary row of a failed sudo, dependency, disk or configuration
+  check to the `[ERR]` line above it.
+- Say that the run refuses also without a root UUID, on another CPU and with
+  systemd older than 250, and shorten the refusal of a Btrfs subvolume root.
+- Say `not run` and why for more steps that never started, and log time
+  limits, lapses and skips under matching keys.
+- Write sizes and times alike in all messages, such as `2 GiB`, `7200 s` and
+  `41m 53s`.
+- Give plain reasons and current names in messages, and say in the warnings
+  about a failed nftables or udev step after `--install-file` that the file is
+  deployed.
+- Ask to turn off automatic suspend before a first run.
 - Shorten this changelog to one short entry for each notable change.
 - Give the README the same structure, terms and formatting as the READMEs of
   ry-verify and gtr9-postboot-log-analysis.
@@ -27,9 +57,123 @@ one.
   Explain how to protect the loader configuration and fstab during rollback.
 - Keep commands in the running text of the guide on one line, so that they
   copy in one piece.
+- Document where a new managed file may live and which lists name it.
 
 ### Fixed
 
+- Leave `commit=` out of the fstab row of an ext4 mount without a journal,
+  which the kernel would refuse, and add none while the disk is not attached.
+- Install the successor of a package that an interrupted or failed upgrade had
+  already removed, or print the command for it.
+- Print the command for what a failed conflict swap left out.
+- Run `pacman -Syu` in every full run, also with an empty `PKGS_ADD`.
+- Show the update notice of CachyOS's pacman, which it prints only once.
+- Reinstall a kernel that a full disk or a power loss left with an empty
+  pacman record, instead of ending every rerun with exit `3`.
+- Print a kernel repair that can be repeated after a failed download, and ask
+  for `pacman -U` for kernels that no repository has.
+- Exit `4` if systemd-boot is not on the ESP after a rebuild, and start the
+  printed repair command with `sudo bootctl install`.
+- Exit `4` if a kernel's mkinitcpio preset builds no image, such as an empty
+  one, and print the command that replaces it.
+- Exit `4` also when `/boot` still holds the previous kernel and
+  `kernel-modules-hook` kept its modules.
+- Exit `4` also when an installed kernel has lost its module tree or its
+  `pkgbase` file, and print the command that reinstalls it.
+- Stop refusing to install (exit `3`) because of a leftover module tree of a
+  removed or upgraded kernel.
+- Stop advising to reinstall a healthy kernel that is built as a UKI, and say
+  that UKIs or `linux-cachyos-eac` alone are not supported.
+- Accept an `efi-next-boot` boot entry, as systemd-boot 263 does; one that
+  also has a `linux` line ends the run with exit `4`.
+- Accept backslashes in the `linux` and `initrd` paths of a boot entry, as
+  systemd-boot does.
+- Judge units and boot entries by the new systemd when the run itself upgrades
+  it.
+- Say that no ESP was found when `/boot` links to an ESP that is not mounted.
+- Refuse a Btrfs subvolume root also when `findmnt` fails to tell its type or
+  its subvolume.
+- Exit `3`, not `4`, when the packages to add fit only into the blocks that
+  ext4 reserves for root.
+- Refuse to run a step while `/tmp` is full, and report `WARN` when it fills
+  up during one, instead of losing the errors.
+- Show which package makes pacman refuse an upgrade, a replacement or a
+  removal.
+- Stop treating an unreadable package file as an interrupted transaction.
+- Count a command that Ctrl-\ ends as failed, instead of ending the whole run
+  without cleanup or `DO NOT REBOOT`.
+- Print `DO NOT REBOOT` on the terminal also when stderr has no reader left,
+  as after a Ctrl-C that also ends `tee`.
+- Print no `DO NOT REBOOT` after the end of a run that the pacman lock check
+  stopped, and keep sudo's session markers out of that banner.
+- Restore `mkinitcpio.conf` also when another Ctrl-C stops the check for its
+  snapshot, and remove temporary files after a further Ctrl-C too.
+- Show a `WARN` when no snapshot of `mkinitcpio.conf` could be made, and name
+  a lapsed sudo credential that stops its restore.
+- Back up a boot file or `/etc/fstab`, or show a `WARN`, even when a single
+  `sudo` check fails.
+- Remove what a killed run left in `~/ry-install` or in a configuration
+  directory that is a symlink.
+- Restart systemd-resolved after repairing the mode of a drop-in that it could
+  not read.
+- Keep renewing the sudo credential after a renewal that fails for a moment,
+  such as while pacman replaces a library that sudo needs.
+- Load only the managed sysctl file after `--install-file`; reloading every
+  sysctl file reset `vm.swappiness` from `150` to `100` until the next boot.
+- Report `WARN` after `--install-file` when the kernel lacks a sysctl key,
+  instead of calling it applied.
+- Disable UFW again when it was enabled by hand after an earlier install.
+- Suggest `systemctl unmask` for a masked `nftables.service` that leaves the
+  firewall live only until the reboot, and a reinstall of `nftables` for a
+  missing one.
+- Name the reason when package removals are held because the packages to keep
+  could not be marked, and report `WARN` when a signal interrupts a removal.
+- Say on the terminal when a package removal, mask or enable that failed is
+  retried.
+- Report `WARN` for the PowerDevil step also when the reload of the user
+  manager fails.
+- Correct the messages on a refused fstab rewrite, a unit whose state is
+  unknown and a `NetworkManager.service` that the run could not enable.
+- Print commands that start with `fish` when `ry-install.fish` is not
+  executable.
+- Name the reason when the lock file cannot be written, for example on a full
+  disk.
+- Exit `3` when `GPU_DPM_LEVEL` is `perf_determinism`, which this GPU's driver
+  refuses.
+- Exit `3` when `NM_WIFI_POWERSAVE` is `0`, which `NetworkManager.conf` does
+  not accept.
+- Exit `3` when the lists of boot files inside the installer disagree after an
+  edit.
+- Start from a directory with a non-ASCII name in locales such as
+  `ja_JP.EUC-JP` on fish before 4.2.
+- Ignore functions in your fish configuration that watch a variable such as
+  `PATH`, `HOME` or `PWD`, and keep `PATH` as set when `fish_add_path` runs in
+  another shell.
+- Stop runs from hanging on a terminal under a umask such as `0277`.
+- Compare managed files correctly under a small stack limit, where `wc`
+  crashes.
+- Name sudo's own refusal, not the lecture or a warning about a sudoers file
+  that sudo prints first.
+- Recognize a lapsed sudo credential also behind a complaint about a sudoers
+  file, instead of retrying the upgrade with `-Syyu`.
+- Show control characters in the help's usage line as `?` too.
+- Keep messages readable beside the progress bar in a mosh session.
+- Color the labels of argument errors, lock errors and the closing `Log file:`
+  line on a terminal, like those of other messages.
+- Say in `--help` and the README that `RY_RUN_TIMEOUT` does not cover queries
+  such as `pacman -Q`.
+- Name the CPU governor to set for `amd_pstate=passive` and `guided`.
+- Pin FSR 4 version `4.1.1` in the example, as `4.0.0` does not run on this
+  GPU.
+- Correct the boot recovery steps for a lost boot loader or `zlib`, an empty
+  preset, a damaged kernel record and a kernel that no repository has.
+- Keep `/etc/kernel/cmdline`, which the CachyOS installer writes, on uninstall
+  unless a marker or `WARN` names it.
+- Correct the README and the guide on pending restarts, exit `5`, the space
+  check, closed terminals, `split_lock_detect=off`, `amd_iommu=off` and the
+  keys that `systemd-boot-manager` 26 ignores.
+- Correct the guide on discarded boot entries, the search for `.ry.orig` and
+  pacman downloads at the time limit.
 - Correct the `COMPRESSION` line, the Ctrl-C note for detached runs and six
   page links in the guide.
 
@@ -49,8 +193,8 @@ one.
   `3`), and boot image builds while a package manager is at work (exit `4`).
 - Exit `4` if a kernel lacks its `modules.dep`, preset, current image or boot
   entry after a rebuild, unless it is built as a UKI.
-- Read boot entries as systemd-boot does and report `FAIL` for one it drops,
-  such as an empty one; the installer then exits `4`.
+- Read boot entries as systemd-boot does and report `FAIL` for a malformed
+  one, which it drops, such as an empty one; the installer then exits `4`.
 - Keep backups of original files intact, name the one to restore and remove
   temporary files when a run is cut off.
 - Stop a run from losing all boot entries in locales such as `ja_JP.EUC-JP`;
@@ -98,8 +242,7 @@ one.
   for a file left with a wrong mode or no backup.
 - Say what a masked or disabled unit does at the next boot, and suggest a
   command that works for it.
-- Hold user files in a home directory below `/boot` to mode `0600` too, except
-  on a VFAT ESP.
+- Hold user files in a home directory below `/boot` to mode `0600` too.
 - Fix missing summary rows in GB18030 and GBK locales, cut-off package lists
   and progress bars left behind by a resize.
 - Keep JSONL logs valid after a signal, on a full disk and in every locale,
@@ -1216,7 +1359,7 @@ one.
   `findmnt` checks.
 - Run the follow-up step of a file after `--install-file` deploys it.
 
-[Unreleased]: https://github.com/ryanmusante/ry-install/compare/50e93471f2a2e4441f1c730e949d6f58f097c2e4...HEAD
+[7.313.0]: https://github.com/ryanmusante/ry-install/compare/50e93471f2a2e4441f1c730e949d6f58f097c2e4...HEAD
 [7.312.0]: https://github.com/ryanmusante/ry-install/compare/484f3d16459c77a0d9546f2469a4f93037932c33...50e93471f2a2e4441f1c730e949d6f58f097c2e4
 [7.311.0]: https://github.com/ryanmusante/ry-install/compare/2256d2295892c5ae8ea0cb03c17a36ceceb96ee8...484f3d16459c77a0d9546f2469a4f93037932c33
 [7.310.0]: https://github.com/ryanmusante/ry-install/compare/bbbb37e4e087f1f4f27384d9691a67b4265b059d...2256d2295892c5ae8ea0cb03c17a36ceceb96ee8

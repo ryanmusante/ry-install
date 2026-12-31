@@ -2,14 +2,16 @@
 
 **Version 7.313.0** · [Changelog](CHANGELOG.md) · [Installation and recovery guide (PDF)](README.pdf)
 
-ry-install deploys a tuned CachyOS profile on the Beelink GTR9 Pro (Ryzen AI Max+ 395, gfx1151, Strix Halo). An unattended, idempotent run of `ry-install.fish` deploys 18 [managed files](#managed-files), masks and enables systemd units, installs and removes packages with pacman and updates `/etc/fstab`. Use [ry-verify](https://github.com/ryanmusante/ry-verify) to audit the system after rebooting.
+ry-install deploys a tuned CachyOS profile on the Beelink GTR9 Pro (Ryzen AI Max+ 395, gfx1151, Strix Halo). An unattended, idempotent run of `ry-install.fish` upgrades the system, deploys 18 [managed files](#managed-files), masks and enables systemd units, installs and removes packages with pacman and updates `/etc/fstab`. Use [ry-verify](https://github.com/ryanmusante/ry-verify) to audit the system after rebooting.
 
-**Inside the PDF.** Use the diagram in section 3 to trace a single boot-file update. Section 7 covers snapshot recovery, and sections 14 and 15 cover boot repair and manual rollback. The guide is a PDF/X-4 file for print, so page numbers and bookmarks take the place of links.
+**Inside the PDF.** Use the diagram in section 3 to trace a single boot-file update. Section 7 covers snapshot recovery, and sections 14 and 15 cover boot repair and manual rollback. Section 18 holds checklists for the run and the reboot. The guide is a PDF/X-4 file for print, so page numbers and bookmarks take the place of links.
 
 ## Quick Start
 
 > [!WARNING]
-> Check the [requirements](#requirements) and [package removals](#packages) first. This unattended install **removes packages**. It also deletes [boot entries](#boot-loader-keys) of other operating systems and any you added by hand. Back them up before running it.
+> Check the [requirements](#requirements) and [package removals](#packages) first. This unattended install **upgrades the whole system and removes packages**. It replaces the [managed files](#managed-files), and only the boot files and `/etc/fstab` get a [backup](#safety-and-reliability). It also deletes [boot entries](#boot-loader-keys) of other operating systems and any you added by hand. Copy what you want to keep before running it.
+>
+> **The firewall then blocks new inbound connections, SSH included.** If you reach this machine over the network, [allow SSH](#desktop-and-network-issues) before the run. The profile also turns off IPv6, suspend and hibernation.
 >
 > Run the script as your regular user. Never launch the script itself with `sudo`. Keep other package managers closed while it runs.
 >
@@ -47,6 +49,8 @@ sudo -v
 
 **Sudo prompts.** If sudo requires a password and no credential is cached, the installer prompts only when stdin and stderr are both terminals. The run exits `3` if it cannot prompt or the prompt fails. It also exits `3` if the credential does not stay cached (`timestamp_timeout=0`) or is tied to the parent process (`timestamp_type=ppid`). Redeploying a [user file](#user) needs no sudo.
 
+**News.** A run upgrades the whole system. Read the [Arch news](https://archlinux.org/news/) and the [CachyOS blog](https://cachyos.org/blog/) for manual steps first.
+
 **Sleep.** Turn off automatic suspend before a first run. Plasma suspends an idle desktop after 15 minutes by default, and the installer masks the sleep targets only after the package upgrade. If sudo requires a password, more than 5 minutes of sleep expire the cached credential, and the run exits `4`.
 
 ## Usage
@@ -64,7 +68,7 @@ sudo -v
 
 The run exits `2` if you add a positional argument or use ry-verify's `--verify` or `--check`.
 
-Each run that passes argument parsing, other than `--help` and `--version`, writes one JSONL log (`0600`) to `~/ry-install/logs/YYYY-MM-DD/MODE-YYYYMMDD-HHMMSS±ZZZZ-PID.jsonl`, where `MODE` is `install` or `install-file`.
+Each run that passes argument parsing, other than `--help` and `--version`, writes one JSONL log (`0600`) to `~/ry-install/logs/YYYY-MM-DD/MODE-YYYYMMDD-HHMMSS±ZZZZ-PID.jsonl`, where `MODE` is `install` or `install-file`. The log holds home paths and the root UUID. Review it before you post it.
 
 In a full install, each step gets one row in the run summary, with one of these results:
 
@@ -137,7 +141,7 @@ The files are listed in deployment order. Boot and system files get mode `0644` 
 - `/etc/NetworkManager/conf.d/99-cachyos-nm.conf` — Wi-Fi backend `wpa_supplicant`, power saving off, Wi-Fi P2P device unmanaged, unlimited autoconnect retries, connectivity checking off and log level `WARN`.
 - `/etc/iw-regdomain` — Regulatory domain `US`.
 - `/etc/bluetooth/main.conf` — Automatic power-on, `FastConnectable` and three reconnect attempts.
-- `/etc/nftables.conf` — Inbound traffic denied by default, IPv4 ping and basic ICMPv6 accepted.
+- `/etc/nftables.conf` — Inbound traffic denied by default, SSH included. IPv4 ping and basic ICMPv6 accepted.
 - `/etc/default/cpupower-service.conf` — CPU governor `powersave`.
 - `/etc/sysctl.d/95-ry-overrides.conf` — NMI watchdog off, `fq` qdisc, TCP `bbr` and further TCP and VM tunables.
 - `/etc/udev/rules.d/99-ry-perf.rules` — NVMe scheduler `none`, P-State EPP `performance`, GPU DPM level `high` and `LIBINPUT_IGNORE_DEVICE` for the Xbox Wireless Controller.
@@ -203,7 +207,7 @@ See section 7 of the [guide](README.pdf) for every check and special case.
   - **Handler.** Add a `_post_<tag>` handler unless a tag fits. If the new handler applies the file at once, add its tag to the list in `_pending_apply_save`, and let the handler call `_pending_apply_drop "$target"` once the file is applied. Without the tag, a failed apply is not repeated. Without the call, a successful one is.
   - **Format check.** Add a `_rvc_dispatch` case unless one matches the path or the file has a `[Section]` header.
 - **New boot file.** Use the tag `boot` if the boot images must be rebuilt, else `loader`, not a tag of its own. Add the path to `_RY_BOOT_CRITICAL_DSTS` in both scripts. `_RY_BACKUP_TARGETS` copies that array, so raise the pins of both arrays in both scripts.
-- **Dropped file.** Remove the deployed copy by hand, because no run deletes it. Delete the file's path and live-value checks from `ry-verify.fish`. Left in, they make `--verify` fail. Section 9 of the [guide](README.pdf) names the files you cannot drop.
+- **Dropped file.** Remove the deployed copy by hand, because no run deletes it. After you remove `/etc/nftables.conf`, run `sudo pacman -S nftables` to restore the stock ruleset. Without that file, the next boot has no firewall, because the installer disabled and masked UFW. Delete the file's path and live-value checks from `ry-verify.fish`. Left in, they make `--verify` fail. Section 9 of the [guide](README.pdf) names the files you cannot drop.
 
 ### Boot Loader Keys
 
@@ -419,7 +423,9 @@ mkinitcpio -P && sdboot-manage gen && bootctl --graceful update
 
 **Network printer not discovered.** The profile masks Avahi and turns mDNS off. Add the printer by address with `sudo lpadmin -p <name> -E -v ipp://<printer-ip>/ipp/print -m everywhere`. A DHCP reservation on the router keeps that address fixed.
 
-**QEMU guests without network access.** The ruleset in `/etc/nftables.conf` drops all forwarded traffic and the DHCP and DNS requests that guests send to the host. Virtual machines are outside this profile. If you run them on libvirt's default network, add the rules below to the `input` and `forward` chains in the `nftables.conf` generator of both scripts. Then redeploy the file with `--install-file` and reboot, because loading the ruleset removes libvirt's own rules. Do **not** add NAT rules, because libvirt's `guest_nat` already masquerades `192.168.122.0/24`.
+**SSH connections time out.** The ruleset in `/etc/nftables.conf` drops new inbound connections. To allow SSH, add `tcp dport 22 accept` to the `input` chain in the `nftables.conf` generator of both scripts before a full install. On an installed system, redeploy the file with `--install-file` afterward.
+
+**QEMU guests or Docker containers without network access.** The ruleset drops all forwarded traffic and the DHCP and DNS requests that guests send to the host. Virtual machines and containers are outside this profile. If you run them on the default network of libvirt or Docker, add the rules below to the `input` and `forward` chains in the `nftables.conf` generator of both scripts. Docker needs only the `forward` rules, with `docker0` in place of `virbr0`. Then redeploy the file with `--install-file` and reboot, because loading the ruleset removes the rules of libvirt and Docker. Do **not** add NAT rules, because both bring their own.
 
 ```text
 # chain input

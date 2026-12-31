@@ -42,6 +42,12 @@ that was not published on its own has the date and link of the next one.
   not supported.
 - Document that a Ctrl-C while pacman installs packages can leave `sudo` and
   `pacman` without a library that they need.
+- Document that the firewall blocks new SSH connections, and the rule that
+  allows them.
+- Document that the Arch and CachyOS news need a look before a run.
+- Add checklists for the run and the reboot to the PDF guide.
+- Document up front that a run upgrades the whole system and replaces most
+  managed files without a backup.
 - Document that automatic suspend must be off and other boot entries backed up
   before a first run.
 - Document that package removals also delete unneeded dependencies and
@@ -53,7 +59,10 @@ that was not published on its own has the date and link of the next one.
   file.
 - Document that settings for LE Audio and IPv6 rules belong in the generators
   of both scripts.
-- Document the firewall rules that guests on libvirt's default network need.
+- Document the firewall rules that libvirt guests and Docker containers need.
+- Document that logs hold home paths and the root UUID.
+- Document how to keep a firewall after dropping `/etc/nftables.conf` from the
+  managed files.
 - Clarify the README on sudo prompts, package conflicts, exit `5`, the space
   check and closed terminals.
 - Give the README the same structure, terms and formatting as the READMEs of

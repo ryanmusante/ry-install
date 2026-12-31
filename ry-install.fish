@@ -2,7 +2,8 @@
 # ry-install v7.313.0 (2026-12-30) — CachyOS config manager for the Beelink GTR9 Pro (gfx1151)
 # SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Ryan Musante
-if begin; set -l IFS; set -l fish_read_limit 1073741824; begin; set -lx LC_ALL C; status filename | string match -qr -- '^(-|Standard input|/dev/(stdin|fd/0)|/proc/self/fd/0)$'; end; or not test -f (builtin printf %s (status filename)); or status stack-trace | string length -q --; or not begin; read -l _g1; and read -l _g2; and string match -q -- '# ry-install v*' "$_g2"; end < (builtin printf %s (status filename)); end; builtin echo "[ERR] ry-install: must be run as a file, not sourced or piped (use ./ry-install.fish)" >&2; builtin exit 1; end # LC_ALL=C for the words Standard input alone: before 4.2, fish would then look for a path it decoded as EUC-JP under other bytes; status language set (fish 4.3+) outranks it: a sourced run's stack trace is never empty, a piped script names no regular file, and a top-level eval names its caller's file, whose line 2 is not this header; line 11's read limit: an inherited one shorter than the path would fail each substitution and let a FIFO through; an empty IFS and printf stand in for string collect --allow-empty, which fish before 3.4 lacks: one word, less a newline the path ends in (none for an empty name, but status filename always prints one); builtin: until line 12 a user's function named echo, exit, or printf would run in its place
+function _ry_sigint --on-signal INT --description "Until the startup signal stub: re-raise, 130"; builtin status is-interactive; or exec /bin/sh -c 'kill -INT $$; exit 130'; end # the first statement: fish ends on a SIGINT with the last status (0 or 1) where no handler is set or one calls exit; a shell that sources this file goes on
+if begin; set -l IFS; set -l fish_read_limit 1073741824; begin; set -lx LC_ALL C; status filename | string match -qr -- '^(-|Standard input|/dev/(stdin|fd/0)|/proc/self/fd/0)$'; end; or not test -f (builtin printf %s (status filename)); or status stack-trace | string length -q --; or not begin; read -l _g1; and read -l _g2; and string match -q -- '# ry-install v*' "$_g2"; end < (builtin printf %s (status filename)); end; builtin functions -e _ry_sigint; builtin echo "[ERR] ry-install: must be run as a file, not sourced or piped (use ./ry-install.fish)" >&2; builtin exit 1; end # LC_ALL=C for the words Standard input alone: before 4.2, fish would then look for a path it decoded as EUC-JP under other bytes; status language set (fish 4.3+) outranks it: a sourced run's stack trace is never empty, a piped script names no regular file, and a top-level eval names its caller's file, whose line 2 is not this header; line 12's read limit: an inherited one shorter than the path would fail each substitution and let a FIFO through; an empty IFS and printf stand in for string collect --allow-empty, which fish before 3.4 lacks: one word, less a newline the path ends in (none for an empty name, but status filename always prints one); builtin: until line 13 a user's function named echo, exit, or printf would run in its place
 
 # ── HEADER: VERSION + EXIT CODES + INHERITED STATE + PROFILE CONSTANTS ──
 set -g VERSION "7.313.0"; set -g EXIT_OK 0; set -g EXIT_FAIL 1; set -g EXIT_USAGE 2; set -g EXIT_PREFLIGHT 3; set -g EXIT_BOOT_CRIT 4; set -g EXIT_LOCK 5
@@ -34,6 +35,7 @@ function _cleanup_startup --on-signal INT --on-signal TERM $_RY_ON_HUP --on-sign
     echo "[WARN] Caught SIG$_n during startup — exiting" >&2; string match -qr '^[A-Z]+$' -- "$_n"; and exec /bin/sh -c "kill -$_n \$\$; exit $_x" 2>/dev/null
     functions -e _cleanup_startup; exit $_x # fallback: fish exits with the interrupted job's status, not 128+N
 end
+functions -e _ry_sigint # _cleanup_startup has taken over
 function _quit_observed --on-signal QUIT --description "Never runs: fish ignores SIGQUIT, but unless a function observes it, a command that dies of one (Ctrl-\\) ends fish, too, without cleanup"; end
 
 # ── HELP TEXT ──
@@ -264,9 +266,10 @@ set -g NM_RESTART_DELAY 3; set -g _PROG_BAR_WIDTH 40
 # ── SYSTEMD STATE PROBES ──
 function _resolve_systemd_ver --description "Cache systemd major version into _RY_SYSTEMD_VER"
     set -q -g _RY_SYSTEMD_VER_TRIED; and return 0
-    set -l _v; command -q systemctl; and set _v (command systemctl --version 2>/dev/null | command head -n 1 | string match -rg -- '^systemd (\d+)')
+    set -l _v; command -q systemctl; and set _v (command systemctl --version 2>/dev/null | command head -n 1 | string match -rg -- '^systemd (\d+)(?: \(\d+\.(\d+))?')
     if test -n "$_v"
-        set -g _RY_SYSTEMD_VER $_v
+        set -g _RY_SYSTEMD_VER $_v[1]; set -g _RY_SD_SQ 0; set -l _mn (string match -r -- '^\d+' "$_v[2]"; or echo 0)
+        switch "$_v[1]"; case 257; test "$_mn" -ge 11; case 258; test "$_mn" -ge 4; case 259; test "$_mn" -ge 1; case '*'; test "$_v[1]" -ge 260; end; and set -g _RY_SD_SQ 1 # systemd-boot drops single quotes, too, from 257.11, 258.4, 259.1, and 260 on
     else
         _log "SYSTEMD_VER_PARSE_FAIL: empty result from systemctl --version"
     end
@@ -510,7 +513,7 @@ function _dc_sweep_filesystem --description "_do_cleanup sub: Sweep tmp root for
     end
 end
 function _dc_erase_globals --description "_do_cleanup sub: Erase cached globals"
-    set --erase _RY_ESP_PATH _RY_BOOT_PATH; set --erase _RY_ESP_TRIED _RY_BOOT_TRIED; set --erase _RY_SYSTEMD_VER _RY_SYSTEMD_VER_TRIED
+    set --erase _RY_ESP_PATH _RY_BOOT_PATH; set --erase _RY_ESP_TRIED _RY_BOOT_TRIED; set --erase _RY_SYSTEMD_VER _RY_SYSTEMD_VER_TRIED _RY_SD_SQ
     set --erase _RY_BOOT_COUNT _RY_BOOT_ENUM_OK; set --erase _SYS_TMP_DIRS _USR_TMP_DIRS
     set --erase _RY_PROFILE_USES_WIFI_BACKEND _RY_ESP_FALLBACK _RY_ESP_VIA _RY_BOOT_VIA _RY_ESP_LAYOUT _RY_BOOT_LAPSE_NAMED _RY_BOOT_ENTRY_KERNELS
     set --erase _RY_MKI_REVERT_FAILED _RY_MKI_REVERTED _RY_ADD_EXPLICIT_OK _RY_ADD_EXPLICIT_WARNED _RY_ADD_EXPLICIT_WHY _RY_PACTREE_MISSING_WARNED _RY_REALPATH_ABSENT_WARNED _RY_MKI_SNAP_TRY
@@ -635,7 +638,7 @@ set -l _ry_dst_count (count $SYSTEM_DESTINATIONS $USER_DESTINATIONS)
 if test "$_ry_dst_count" -ne "$_RY_MANAGED_FILE_COUNT"; echo "[ERR] _RY_MANAGED_FILE_COUNT drift: declared=$_RY_MANAGED_FILE_COUNT computed=$_ry_dst_count" >&2; _ry_exit $EXIT_PREFLIGHT; end
 set --erase _ry_dst_count
 
-# ── EMBEDDED DATA: BOOTLOADER KEYS + KERNEL_PARAMS + MKINITCPIO ──
+# ── EMBEDDED DATA: BOOT LOADER KEYS + KERNEL_PARAMS + MKINITCPIO ──
 set -g LOADER_DEFAULT "@saved"; set -g LOADER_TIMEOUT 0; set -g LOADER_CONSOLE_MODE keep; set -g LOADER_EDITOR no
 set -g SDBOOT_DEFAULT_ENTRY manual; set -g SDBOOT_OVERWRITE yes; set -g SDBOOT_REMOVE_EXISTING yes; set -g SDBOOT_REMOVE_OBSOLETE yes
 set -g KERNEL_PARAMS amd_pstate=active btusb.enable_autosuspend=n fsck.mode=force fsck.repair=yes iommu=pt ipv6.disable=1 mt7925e.disable_aspm=1 nowatchdog \
@@ -1036,8 +1039,8 @@ function _content_HOME_.config_MangoHud_MangoHud.conf --description "Generate co
         "gpu_core_clock" \
         "gpu_power" \
         "cpu_stats" \
-        "# cpu_temp intentionally disabled — enable if you want CPU temperature in the HUD" \
-        "# cpu_custom_temp_sensor is inert here — MangoHud reads apu_cpu_temp from gpu_metrics before any hwmon lookup" \
+        "# cpu_temp intentionally disabled — up to MangoHud 0.8.4 it shows 0 °C on this APU" \
+        "# cpu_custom_temp_sensor is inert up to MangoHud 0.8.4, which takes apu_cpu_temp from gpu_metrics before any hwmon lookup" \
         "cpu_mhz" \
         "cpu_power" \
         "vram" \
@@ -1730,7 +1733,7 @@ end
 function _db_rec_cut --argument-names rec --description "_kernel_hooks_owed and _ip_unwritten sub: True when pacman left this record of a package incomplete"
     not test -s "$rec/desc"; or begin; not test -s "$rec/files"; and command grep -q -- '^%SIZE%$' "$rec/desc"; end # a full disk leaves both empty, a killed pacman neither; a package without files has no size
 end
-function _kernel_hooks_owed --description "_ry_validate_mkinitcpio_modules, _db_locked_err, _pbs_check_kernels, and _idf_boot_crit_banner sub: Packages of the installed kernels whose pacman hooks left no modules.dep, preset, or current image in \$BOOT (rc 2: a sudo lapse left an image uncompared; 3: all but linux-cachyos-eac are built as UKIs alone); _RY_KERNELS: all installed ones; _RY_KERNEL_CUT: their incomplete pacman entries, whatever the hooks left"
+function _kernel_hooks_owed --description "_ry_validate_mkinitcpio_modules, _db_locked_err, _pbs_check_kernels, and _idf_boot_crit_banner sub: Packages of the installed kernels whose pacman hooks left no modules.dep.bin, preset, or current image in \$BOOT (rc 2: a sudo lapse left an image uncompared; 3: all but linux-cachyos-eac are built as UKIs alone); _RY_KERNELS: all installed ones; _RY_KERNEL_CUT: their incomplete pacman entries, whatever the hooks left"
     set -l _boot (_resolve_boot_path); test -n "$_boot"; or set _boot /boot
     set -l _db /var/lib/pacman/local/*-*-*; set -l _iq (string match -rg -- '/([^/]+)-[^-/]+-[^-/]+\z' $_db); set -l _owed; set -l _whole; set -l _uki; set -l _rc 0; set -g _RY_KERNEL_CUT
     for _pb in /usr/lib/modules/*/pkgbase # only reinstalling the package runs its hooks again: mkinitcpio -P makes none of the three
@@ -1842,7 +1845,7 @@ function _ry_validate_mkinitcpio_modules --description "Validate mkinitcpio MODU
                 set _miss (for _kv in $_miss; contains -- "$_kv" $_left; or echo "$_kv"; end); set -q _miss[1]; or continue
             end
             _err "Required module not found: amdgpu for $_miss (gfx1151 KMS depends on it) — refusing to deploy"; set _errors (math $_errors + 1)
-            set -q _ko[1]; and _err_cont "  Before any reboot, reinstall the kernel, so that its pacman hooks run: $_cmd — then re-run" # without modules.dep modinfo finds no module
+            set -q _ko[1]; and _err_cont "  Before any reboot, reinstall the kernel, so that its pacman hooks run: $_cmd — then re-run" # without modules.dep.bin modinfo finds no module
         else
             _warn_loud "Module may not exist: $mod for $_miss (continuing anyway)" # loud: install pins QUIET
         end
@@ -2366,7 +2369,7 @@ function _has_user_bus_active --description "True when a user bus socket exists 
     return 1
 end
 function _has_user_unit --argument-names unit --description "True when the user manager has the unit; rc 1: it has none (try-restart exits 5), 2: it gives no answer, 3: masked (try-restart leaves it as it is, yet can exit 0)"
-    switch (command timeout --foreground --kill-after=1 5 systemctl --user show --value --property=LoadState -- "$unit" 2>/dev/null | string trim -- | string collect --allow-empty) # list-unit-files prints nothing for both an absent unit and no answer; a hung manager costs 5 s, not sd-bus's 90 s
+    switch (command timeout --foreground --kill-after=1 5 systemctl --user show --value --property=LoadState -- "$unit" 2>/dev/null | string trim -- | string collect --allow-empty)[1] # list-unit-files prints nothing for both an absent unit and no answer; a hung manager costs 5 s, not sd-bus's 90 s
         case not-found; return 1
         case ''; return 2
         case masked; return 3
@@ -3410,7 +3413,14 @@ end
 function _cse_batch_enable --description "_configure_services_enable sub: Batch enable system units (rc 2: never ran, _RY_ENABLE_NORUN says why)"
     set -g _RY_ENABLE_START_FAILS; set -g _RY_ENABLE_FAILS # the enable row names them: start fails WARN, enable fails FAIL
     test (count $argv) -eq 0; and return 0
-    _run sudo -n systemctl enable --now -- $argv; and return 0
+    if _run sudo -n systemctl enable --now -- $argv # exit 0 also for a unit with no [Install] section, which no boot starts
+        set -l _ret 0
+        for _unit in $argv
+            set -l _es (command systemctl is-enabled -- $_unit 2>/dev/null | string trim --); contains -- "$_es" alias enabled-runtime generated indirect linked linked-runtime static transient; or continue # no answer: ry-verify looks again after the reboot
+            _err "Not enabled: $_unit (is-enabled=$_es)"; _log "ENABLE_FAIL: unit=$_unit is-enabled=$_es"; set -g INSTALL_HAD_ERRORS true; set -ga _RY_ENABLE_FAILS $_unit; set _ret 1
+        end
+        return $_ret
+    end
     if set -g _RY_ENABLE_NORUN (_run_norun) # the batch never ran: no unit to single out
         _err "Unit enable not run ($_RY_ENABLE_NORUN[1]) — no per-unit retry"; _log "ENABLE_BATCH_$_RY_ENABLE_NORUN[2]: $argv"
         set -g INSTALL_HAD_ERRORS true; set -ga _RY_ENABLE_FAILS $argv; return 2
@@ -3425,7 +3435,7 @@ function _cse_batch_enable --description "_configure_services_enable sub: Batch 
             if set -l _nr (_run_norun) # the enable never ran: no start failure
                 _err "Failed to enable: $_unit ($_nr[1]; is-enabled=$_enabled_state)"; _log "ENABLE_$_nr[2]: unit=$_unit is-enabled=$_enabled_state"
                 set -g INSTALL_HAD_ERRORS true; set -ga _RY_ENABLE_FAILS $_unit; set _ret 1
-            else if contains -- "$_enabled_state" enabled alias static indirect generated # persistent states only: linked* read not-enabled (is-enabled rc 1)
+            else if test "$_enabled_state" = enabled # as ry-verify asks for it
                 if set -q _RY_RUN_TIMED_OUT[1]; _warn_loud "Enabled but not started within $_RY_RUN_TIMED_OUT s: $_unit (systemd goes on with it)"; _log "ENABLE_OK_START_TIMEOUT: unit=$_unit is-enabled=$_enabled_state"; set -ga _RY_ENABLE_START_FAILS $_unit; continue; end # the cap ended the client alone
                 _warn_loud "Enabled but failed to start: $_unit (will activate at next boot if config is fixed)" # loud: install pins QUIET
                 _warn_loud_cont "  Diagnose: systemctl status $_unit; journalctl -u $_unit -b"; _log "ENABLE_OK_START_FAIL: unit=$_unit is-enabled=$_enabled_state"
@@ -3615,8 +3625,8 @@ function _pbs_entry_path_ok --argument-names boot conf path --description "_pbs_
     sudo -n test -f "$canon" 2>/dev/null; and sudo -n test -s "$canon" 2>/dev/null; and return 0 # a directory passes -s alone
     sudo -n true 2>/dev/null; or return 3; return 1 # 3: sudo lapsed, the caller names it once
 end
-function _pbs_entry_read --argument-names e --description "_pbs_entry_valid sub: An entry as systemd-boot parses it: one line per linux, initrd, and options key, then its type"
-    _resolve_systemd_ver; set -l _sq 0; test "$_RY_SYSTEMD_VER" -ge 260 2>/dev/null; and set _sq 1 # single quotes: systemd-boot 260 and later drops these too (257.11, 258.4, and 259.1 already did, which the major version does not tell)
+function _pbs_entry_read --argument-names e --description "_pbs_entry_valid and _boot_leftovers sub: An entry as systemd-boot parses it: one line per linux, initrd, and options key, then its type"
+    _resolve_systemd_ver; set -l _sq 0; test "$_RY_SD_SQ" = 1; and set _sq 1 # single quotes
     set -l _nb 0; test "$_RY_SYSTEMD_VER" -ge 263 2>/dev/null; and set _nb 1 # efi-next-boot: a kind of its own from 263 on, an unknown key before
     _as true env LC_ALL=C awk -v Q=$_sq -v N=$_nb 'BEGIN { RS = "\0"; t = "none" }
 NR == 1 { n = split($0, L, /[\r\n]/); for (i = 1; i <= n; i++) { s = L[i]; gsub(/^[ \t]+|[ \t]+$/, "", s); if (s ~ /^#/ || !match(s, /[ \t]+/)) continue
@@ -3677,7 +3687,7 @@ function _pbs_check_kernels --argument-names boot --description "_boot_sanity an
         _as $_su test -f "$_pf" 2>/dev/null; and _as $_su grep -qE '^[[:space:]]*[[:alnum:]_]+_(uki|efi_image)=' -- "$_pf" 2>/dev/null; and continue # systemd-boot lists a UKI without an entry file; *_efi_image= is the deprecated name of *_uki=
         test "$_su" = true; and not sudo -n true 2>/dev/null; and set _krc 2; and continue # a lapse is no verdict
         if contains -- "$_kn" $_ko
-            set -g _RY_BOOT_CRIT_PENDING true; _err "Installed kernel $_kn: no modules.dep, no mkinitcpio preset that builds an image, or no current image in $boot/ (its pacman hooks did not finish)"; set errors (math $errors + 1)
+            set -g _RY_BOOT_CRIT_PENDING true; _err "Installed kernel $_kn: no modules.dep.bin, no mkinitcpio preset that builds an image, or no current image in $boot/ (its pacman hooks did not finish)"; set errors (math $errors + 1)
         else if set -q _RY_BOOT_ENTRY_KERNELS[1]; and test "$_kn" != linux-cachyos-eac; and not contains -- "vmlinuz-$_kn" $_RY_BOOT_ENTRY_KERNELS # no linux entry at all: _pbs_check_entries named it; sdboot-manage writes none for linux-cachyos-eac
             set -g _RY_BOOT_CRIT_PENDING true; _err "Installed kernel $_kn: no entry in $boot/loader/entries/ has a linux line naming vmlinuz-$_kn"; set errors (math $errors + 1)
         end
@@ -4088,6 +4098,21 @@ function _rdi_render_matrix --description "_rdi_summary and _ry_do_install sub: 
 end
 
 # ── INSTALL SUMMARY: DO-NOT-REBOOT BANNER + MANUAL STEPS ──
+function _boot_leftovers --argument-names boot --description "_idf_boot_crit_banner sub: What a kernel that is no longer installed left in the way of the rebuild or the next check: a mkinitcpio preset for its lost image, an empty image, or a boot entry for a lost one"
+    set -q _RY_KERNELS[1]; or return 0 # no kernel known: none is known to be gone
+    for _f in (sudo -n find -H /etc/mkinitcpio.d -maxdepth 1 -type f -name '*.preset' ! -name '.*' -print0 2>/dev/null | string split0)
+        contains -- (path basename -- "$_f" | string replace -r -- '\.preset$' '') $_RY_KERNELS; and continue
+        for _kv in (sudo -n cat -- "$_f" 2>/dev/null | string match -rg -- '^\s*[A-Za-z0-9_]+_kver=["\']?(/[^"\'\s#]+)'); sudo -n test -e "$_kv" 2>/dev/null; or not sudo -n true 2>/dev/null; or begin; echo "$_f"; break; end; end # mkinitcpio -P fails on it; a release number in place of a path is left alone
+    end
+    for _f in (sudo -n find -H "$boot" -maxdepth 1 -type f -empty '(' -name 'initramfs-*.img' -o -name 'vmlinuz-*' ')' -print0 2>/dev/null | string split0)
+        contains -- (path basename -- "$_f" | string replace -r -- '^(initramfs|vmlinuz)-(.*?)(-fallback)?(\.img)?$' '$2') $_RY_KERNELS; or echo "$_f"
+    end
+    for _f in (sudo -n find -H "$boot/loader/entries" -maxdepth 1 -type f -iname '*.conf' ! -name '.*' ! -iname 'auto-*' -print0 2>/dev/null | string split0) # as systemd-boot lists them (auto- in any letter case from 257 on)
+        set -l _ls (_pbs_entry_read "$_f"); test "$_ls[-1]" = linux; or continue
+        set -l _kl (string replace -rf -- '^linux ' '' $_ls)[-1]; set -l _kn (path basename -- "$_kl" | string replace -rf -- '^vmlinuz-' ''); test -n "$_kn"; or continue
+        contains -- "$_kn" $_RY_KERNELS; or sudo -n test -s "$boot/$_kl" 2>/dev/null; or not sudo -n true 2>/dev/null; or echo "$_f" # sdboot-manage gen drops it only under REMOVE_EXISTING=yes
+    end
+end
 function _idf_boot_crit_banner --argument-names why --description "Forced DO-NOT-REBOOT recovery banner (full install, --install-file, signal teardown)"
     set -q -g _RY_BOOT_TRIED; or _resolve_boot_path >/dev/null; set -q -g _RY_ESP_TRIED; or _resolve_esp >/dev/null # steps read both
     set -l _head "DO NOT REBOOT — boot-critical failure (verdict: FAIL-BOOT-CRITICAL)"
@@ -4102,7 +4127,8 @@ function _idf_boot_crit_banner --argument-names why --description "Forced DO-NOT
     set -l _mkd $_RY_GEN_MKD; set -l _gen $_RY_GEN_LDR; set -q _gen[1]; or set _gen (_hand_sudo)" sdboot-manage gen"
     set -l _pf "Let pacman finish"; string match -q -- '*/db.lck *' "$_syu"; and set _pf "pacman died holding its lock"
     set -l _then "the re-run completes it"; set -q _mkd[1]; and set _then "then $_mkd — $_then"; set -q _RY_PKG_OWED[1]; and set _then "then install what the upgrade left out: $_syu"; set -q _ko[1]; and set _then "then reinstall the kernel: $_syu"
-    set -l _fix "  2. Rebuild: "(string join ' && ' -- $_mkd "sudo env -C / mkinitcpio -P" "$_gen" "sudo bootctl --graceful update"); _db_lck_held; and set _fix "$_fix (once no package manager holds /var/lib/pacman/db.lck)" # env -C /: typed in a FUSE mount of the user's own, which root may not enter, mkinitcpio fails
+    set -l _rm; test "$_RY_ESP_FALLBACK" = true; or set _rm (_boot_leftovers "$_bb"); set -q _rm[1]; and set _rm "sudo rm -f "(string escape -- $_rm | string join -- ' ')
+    set -l _fix "  2. Rebuild: "(string join ' && ' -- $_rm $_mkd "sudo env -C / mkinitcpio -P" "$_gen" "sudo bootctl --graceful update"); _db_lck_held; and set _fix "$_fix (once no package manager holds /var/lib/pacman/db.lck)" # env -C /: typed in a FUSE mount of the user's own, which root may not enter, mkinitcpio fails
     set -q _ko[1]; and set _fix "  2. Reinstall the kernel, so that its pacman hooks run: $_syu"
     test "$_kr" -eq 3; and set _fix "  2. Let a kernel have an image and an entry in $_bb/ again — UKIs alone (USE_UKI=\"yes\" in /etc/sdboot-manage.conf.d/, or presets without an initramfs) are not supported; then "(string replace -- '  2. R' r "$_fix")
     test "$_RY_KERNELS" = linux-cachyos-eac; and set _fix "  2. Install another kernel: "(_syu_cmd $_ko $_RY_PKG_OWED linux-cachyos)" — linux-cachyos-eac alone is not supported, as sdboot-manage writes no entry for it"

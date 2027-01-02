@@ -1,12 +1,12 @@
 #!/usr/bin/env fish
-# ry-install v7.313.0 (2026-12-30) — CachyOS config manager for the Beelink GTR9 Pro (gfx1151)
+# ry-install v7.314.0 (2027-01-02) — CachyOS config manager for the Beelink GTR9 Pro (gfx1151)
 # SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Ryan Musante
 function _ry_sigint --on-signal INT --description "Until the startup signal stub: re-raise, 130"; builtin status is-interactive; or exec /bin/sh -c 'kill -INT $$; exit 130'; end # the first statement: fish ends on a SIGINT with the last status (0 or 1) where no handler is set or one calls exit; a shell that sources this file goes on
 if begin; set -l IFS; set -l fish_read_limit 1073741824; begin; set -lx LC_ALL C; status filename | string match -qr -- '^(-|Standard input|/dev/(stdin|fd/0)|/proc/self/fd/0)$'; end; or not test -f (builtin printf %s (status filename)); or status stack-trace | string length -q --; or not begin; read -l _g1; and read -l _g2; and string match -q -- '# ry-install v*' "$_g2"; end < (builtin printf %s (status filename)); end; builtin functions -e _ry_sigint; builtin echo "[ERR] ry-install: must be run as a file, not sourced or piped (use ./ry-install.fish)" >&2; builtin exit 1; end # LC_ALL=C for the words Standard input alone: before 4.2, fish would then look for a path it decoded as EUC-JP under other bytes; status language set (fish 4.3+) outranks it: a sourced run's stack trace is never empty, a piped script names no regular file, and a top-level eval names its caller's file, whose line 2 is not this header; line 12's read limit: an inherited one shorter than the path would fail each substitution and let a FIFO through; an empty IFS and printf stand in for string collect --allow-empty, which fish before 3.4 lacks: one word, less a newline the path ends in (none for an empty name, but status filename always prints one); builtin: until line 13 a user's function named echo, exit, or printf would run in its place
 
 # ── HEADER: VERSION + EXIT CODES + INHERITED STATE + PROFILE CONSTANTS ──
-set -g VERSION "7.313.0"; set -g EXIT_OK 0; set -g EXIT_FAIL 1; set -g EXIT_USAGE 2; set -g EXIT_PREFLIGHT 3; set -g EXIT_BOOT_CRIT 4; set -g EXIT_LOCK 5
+set -g VERSION "7.314.0"; set -g EXIT_OK 0; set -g EXIT_FAIL 1; set -g EXIT_USAGE 2; set -g EXIT_PREFLIGHT 3; set -g EXIT_BOOT_CRIT 4; set -g EXIT_LOCK 5
 set -g EXIT_GEN_NOFN 11; set -g EXIT_GEN_NOUUID 12; set -g EXIT_GEN_SYSCTL 13; set -g EXIT_GEN_ENVD 14 # internal gen-fail sentinels (fn return only)
 set -g EXIT_AS_MISUSE 250; set -g EXIT_RUN_TMPFAIL 251; set -g EXIT_RUN_MISUSE 255 # internal sentinels (fn return only)
 status job-control none; set -g IFS \n\ \t; set -g fish_read_limit 1073741824 # config.fish job control, IFS, or read limit would steer this run
@@ -193,6 +193,7 @@ set --erase _ry_iu
 set -gx TMPDIR /tmp # pin tmp to /tmp; shadows an inherited or universal TMPDIR
 set -gx SYSTEMD_COLORS 0 # an exported SYSTEMD_COLORS=1 colors a pipe too: systemctl --version would not parse
 set -g _RY_SELF (string escape -- (string replace -r -- '^(?!.*/)' ./ (status filename | string collect) | string collect)); test -x (status filename | string collect); or set -g _RY_SELF "fish $_RY_SELF" # this script as a printed command names it: as invoked, and with fish where the execute bit is missing; set before the cd below, as the path can be relative
+set -g _RY_SELF_PATH (path resolve -- (status filename | string collect) | string collect) # absolute, for the digest _ir_run_identity logs after that cd
 if not test -w /tmp; echo "[ERR] Cannot write to /tmp" >&2; _ry_exit $EXIT_PREFLIGHT; end
 if not command -q true; or not command -q test; echo "[ERR] GNU coreutils true(1) and test(1) required (every sudo -n probe runs them)" >&2; _ry_exit $EXIT_PREFLIGHT; end
 if not command -q timeout; echo "[ERR] GNU coreutils timeout(1) required (limits the run time of each command)" >&2; _ry_exit $EXIT_PREFLIGHT; end
@@ -323,11 +324,16 @@ function _lock_ident --argument-names pid --description "Lock identity of PID: b
 end
 function _lock_owned --description "True while this run holds the lock and LOCK_FILE still carries its record"
     set -q _RY_HOLDS_LOCK; and set -q _RY_LOCK_REC; and test -n "$LOCK_FILE"; or return 1
-    set -l _lp (command cat -- "$LOCK_FILE" 2>/dev/null | string trim --); test "$_lp" = "$_RY_LOCK_REC"
+    for _try in 1 2 3 4 5 # a signal-killed cat is redone: its empty answer would leave the lock behind
+        set -l _lp (command cat -- "$LOCK_FILE" 2>/dev/null | string trim --); test $pipestatus[1] -lt 128; or continue
+        test "$_lp" = "$_RY_LOCK_REC"; return
+    end
+    return 1
 end
 function _lock_unclaim --description "Drop this run's reclaim claim (only while the claim still names this run)"
     set -q _RY_LOCK_CLAIM; or return 0
-    set -l _cl (command readlink -- "$_RY_LOCK_CLAIM" 2>/dev/null); test "$_cl" = "$_RY_LOCK_REC"; and for _try in 1 2 3 4 5; command rm -f -- "$_RY_LOCK_CLAIM" 2>/dev/null; test $status -lt 128; and break; end # a signal-killed rm is redone
+    set -l _cl; for _try in 1 2 3 4 5; set _cl (command readlink -- "$_RY_LOCK_CLAIM" 2>/dev/null); test $status -lt 128; and break; end # a signal-killed readlink or rm is redone
+    test "$_cl" = "$_RY_LOCK_REC"; and for _try in 1 2 3 4 5; command rm -f -- "$_RY_LOCK_CLAIM" 2>/dev/null; test $status -lt 128; and break; end
     set --erase _RY_LOCK_CLAIM # erased last: a signal mid-unclaim redoes it
 end
 function _acquire_lock_fresh --description "Try fresh atomic-mkdir lock"
@@ -341,7 +347,7 @@ function _acquire_lock_fresh --description "Try fresh atomic-mkdir lock"
         _log "LOCK_MKDIR_FAIL: $LOCK_DIR rc=$_mk_rc"; _msg_print --force ERR "Cannot create lock directory: $LOCK_DIR (mkdir rc=$_mk_rc)"; return 3
     end
     command chmod -- 00700 "$LOCK_DIR" 2>/dev/null # 5 digits: GNU chmod keeps a dir's setgid on '700'
-    set -l _pid_tmp (command mktemp -p "$LOCK_DIR" .pid.XXXXXX 2>/dev/null); set -l _why
+    set -l _pid_tmp (_mktemp_try false -p "$LOCK_DIR" .pid.XXXXXX); set -l _why (string replace -r -- '^ \((.*)\)\z' '$1' "$_RY_SUDO_ERR")
     if test -z "$_pid_tmp"; or not set _why (printf '%s\n' "$_RY_LOCK_REC" | command tee -- "$_pid_tmp" 2>&1 >/dev/null) # tee, as in _pending_apply_write; its error line gives the reason
         test -n "$_pid_tmp"; and command rm -f -- "$_pid_tmp" 2>/dev/null; command rmdir -- "$LOCK_DIR" 2>/dev/null; set --erase _RY_LOCK_DIR_OWNED _RY_LOCK_MKDIR_OK
         set _why (string replace -r -- '^.*: (.+)$' ' ($1)' "$_why[1]"); _log "LOCK_PIDFILE_WRITE_FAIL: $LOCK_FILE$_why"; _msg_print --force ERR "Failed to write lock pidfile: $LOCK_FILE$_why"; return 3
@@ -441,7 +447,7 @@ end
 # ── CLEANUP ORCHESTRATION: CHILDREN → REVERT → TMPFILES → FS SWEEP → LOCK → GLOBALS ──
 function _mki_snapshot_gone --description "_dc_mki_revert and _ip_snapshot_settle sub: Echo what else restores mkinitcpio.conf once its /run snapshot is gone; rc 1 while it exists or sudo cannot tell"
     command -q sudo; or return 1
-    sudo -n test -f "$_RY_MKI_BACKUP_FILE" 2>/dev/null; test $status -eq 1; and sudo -n true 2>/dev/null; or return 1 # no other status says that it is missing: a further Ctrl-C can kill the probe; true last: a lapse is no missing file
+    sudo -n test ! -f "$_RY_MKI_BACKUP_FILE" 2>/dev/null; or return 1 # only a test that ran says that it is missing: a refused or killed sudo never does
     set -l _bak (_ry_bak_path /etc/mkinitcpio.conf)
     if test "$_RY_BACKUP_LAST" = "$_bak" # an older run's .ry.bak can hold ry-install's own content
         echo "restore this run's backup before any mkinitcpio -P: sudo cp -- "(string escape -- "$_bak")" /etc/mkinitcpio.conf"
@@ -513,14 +519,14 @@ function _dc_sweep_filesystem --description "_do_cleanup sub: Sweep tmp root for
     end
 end
 function _dc_erase_globals --description "_do_cleanup sub: Erase cached globals"
-    set --erase _RY_ESP_PATH _RY_BOOT_PATH; set --erase _RY_ESP_TRIED _RY_BOOT_TRIED; set --erase _RY_SYSTEMD_VER _RY_SYSTEMD_VER_TRIED _RY_SD_SQ
+    set --erase _RY_ESP_PATH _RY_BOOT_PATH _RY_SELF_PATH; set --erase _RY_ESP_TRIED _RY_BOOT_TRIED; set --erase _RY_SYSTEMD_VER _RY_SYSTEMD_VER_TRIED _RY_SD_SQ
     set --erase _RY_BOOT_COUNT _RY_BOOT_ENUM_OK; set --erase _SYS_TMP_DIRS _USR_TMP_DIRS
-    set --erase _RY_PROFILE_USES_WIFI_BACKEND _RY_ESP_FALLBACK _RY_ESP_VIA _RY_BOOT_VIA _RY_ESP_LAYOUT _RY_BOOT_LAPSE_NAMED _RY_BOOT_ENTRY_KERNELS
+    set --erase _RY_PROFILE_USES_WIFI_BACKEND _RY_ESP_FALLBACK _RY_ESP_VIA _RY_BOOT_VIA _RY_ESP_LAYOUT _RY_BOOT_LAPSE_NAMED _RY_BOOT_ENTRY_KERNELS _RY_BOOT_ENTRY_ROOTED
     set --erase _RY_MKI_REVERT_FAILED _RY_MKI_REVERTED _RY_ADD_EXPLICIT_OK _RY_ADD_EXPLICIT_WARNED _RY_ADD_EXPLICIT_WHY _RY_PACTREE_MISSING_WARNED _RY_REALPATH_ABSENT_WARNED _RY_MKI_SNAP_TRY
     set --erase _RY_RUN_TIMEOUT_WARNED _RY_RUN_TIMEOUT_CLAMPED _PROG_CLOCK _PROG_NOW_LAST _RY_HOLDS_LOCK _RY_LOCK_DIR_OWNED _RY_LOCK_MKDIR_OK _RY_LOCK_REC _RY_LOCK_CLAIM
     set --erase _RY_PKG_REMOVE_SKIPS _RY_BOOT_TAINTED _RY_PKGS_REMOVED_COUNT _RY_PKG_REMOVE_DBLOCK _RY_PKG_REMOVE_LAPSE _RY_PKG_REMOVE_HELD _RY_ENABLE_START_FAILS _RY_PKG_REMOVE_HOOK_ERR
     set --erase _RY_ENABLE_FAILS _RY_ENABLE_KEPT _RY_ENABLE_MISSING _RY_MASK_STOP_FAILS _RY_MASK_FAILS _RY_NFT_FIRST_ENABLED
-    set --erase _RY_PHASE_RESULTS _RY_FILE_WARNED _RY_DEPLOY_CHANGED_COUNT _RY_DEPLOY_IDEMPOTENT_COUNT _RY_DEPLOY_CHANGED_DSTS _RY_BOOT_CRIT_HIT _RY_DEPLOY_TAG _RY_BOOT_REFUSED _RY_BOOT_INFLIGHT _RY_BOOT_CRIT_PENDING _RY_PKG_INFLIGHT _RY_PKG_PAST_PREPARE _RY_PKG_OWED _RY_NM_RESTART_DEFERRED
+    set --erase _RY_PHASE_RESULTS _RY_FILE_WARNED _RY_DEPLOY_CHANGED_COUNT _RY_DEPLOY_IDEMPOTENT_COUNT _RY_DEPLOY_CHANGED_DSTS _RY_BOOT_CRIT_HIT _RY_DEPLOY_TAG _RY_BOOT_REFUSED _RY_BOOT_INFLIGHT _RY_BOOT_CRIT_PENDING _RY_PKG_INFLIGHT _RY_PKG_PAST_PREPARE _RY_PKG_OWED
     set --erase _RY_PKG_FAIL_EV _RY_PKG_SWAP_EV _RY_PKG_HOOK_ERR _RY_PKG_SWAP_HOOK_ERR _RY_PKG_SWAP_ADD _RY_PKG_SWAP_BY _RY_RUN_ERR_CAP _RY_RUN_OUT_CAP _RY_SUDO_ERR _RY_PKG_ALL _RY_PKG_HELD _RY_PKG_DEP_HELD _RY_PKG_UNWRITTEN _RY_PKG_REINSTALLED
     set --erase _RY_FSTAB_NEEDS_CHANGE _RY_FSTAB_COMMIT_OVERRIDES _RY_FSTAB_NO_JOURNAL _RY_FSTAB_UNREAD _RY_SYSCTL_BAD_ENTRIES _RY_ENVD_BAD_ENTRIES _RY_FSTAB_EVIDENCE _RY_FSTAB_RESULT
     set --erase _RY_REGDOM_RESULT _RY_REGDOM_EVIDENCE _RY_SDBOOT_REFUSE_FS _RY_NET_FAIL_EVIDENCE _RY_RUN_NOCAP _RY_ENABLE_NORUN
@@ -542,7 +548,8 @@ function _dc_release_lock --description "_do_cleanup sub: Release the instance l
 end
 command -q pgrep; and set -g _RY_STARTUP_KIDS (command pgrep -P "$fish_pid" 2>/dev/null) # config.fish and conf.d jobs are the user's: never reaped
 function _dc_own_kids --description "_dc_kill_children sub: Print this run's child PIDs, startup-file jobs excluded"
-    for _k in (command pgrep -P "$fish_pid" 2>/dev/null); contains -- $_k $_RY_STARTUP_KIDS; or printf '%s\n' $_k; end
+    set -l _ks; for _try in 1 2 3 4 5; set _ks (command pgrep -P "$fish_pid" 2>/dev/null); test $status -lt 128; and break; end # a signal-killed pgrep is redone: its empty answer would leave the sudo keepalive
+    for _k in $_ks; contains -- $_k $_RY_STARTUP_KIDS; or printf '%s\n' $_k; end
 end
 function _dc_kill_children --description "_dc_settle sub: Reap child PIDs (TERM → bounded grace → KILL)"
     command -q pgrep; and command -q kill; or return 0 # only pgrep tells this run's children from startup-file jobs
@@ -659,7 +666,7 @@ set -g WP_BLUEZ_ROLES a2dp_sink a2dp_source bap_sink bap_source # WirePlumber bl
 set -g _RY_BLUEZ_ROLES hsp_hs hsp_ag hfp_hf hfp_ag a2dp_sink a2dp_source bap_sink bap_source bap_bcast_sink bap_bcast_source asha_sink # role names PipeWire parses
 set -g GPU_DPM_LEVEL high # gfx1151 DPM; high pins clocks, gating stays active
 set -g _RY_DPM_LEVELS auto low high manual profile_standard profile_min_sclk profile_min_mclk profile_peak # power_dpm_force_performance_level levels; amdgpu's write parser also takes profile_exit, which only leaves a profile_* level, and perf_determinism, which this APU's driver refuses: excluded
-set -g EPP_PREFERENCE performance; set -g _RY_EPP_LEVELS default performance balance_performance balance_power power # accepted set; udev-pinned per CPU; 7.1-7.2 dynamic_epp blocks it
+set -g EPP_PREFERENCE performance; set -g _RY_EPP_LEVELS default performance balance_performance balance_power power # accepted set; udev-pinned per CPU; the global dynamic_epp of 7.1, 7.2, and 6.18 LTS from 6.18.52 blocks it
 set -g BLACKLIST_AMDXDNA false # false + iommu=pt enables the NPU
 
 # ── EMBEDDED DATA: ENV_VARS + SYSCTL_VALUES ──
@@ -686,7 +693,7 @@ set -g EXPECTED_CPU_MATCH "Ryzen AI Max"
 # ── RUNTIME INIT: ROOT UUID + ROOT LAYOUT + CACHE PRECOMPUTE ──
 function _ir_resolve_root_uuid --description "_init_runtime sub: Cache root UUID into _ROOT_UUID"
     set -g _ROOT_UUID; set -l _fm_rc 127 # probe first: fish prints its own not-found error past 2>/dev/null
-    command -q findmnt; and begin; set -g _ROOT_UUID (command findmnt -f -no UUID / 2>/dev/null); set _fm_rc $status; end
+    command -q findmnt; and begin; set -g _ROOT_UUID (command findmnt -f -no UUID / 2>/dev/null); set _fm_rc $status; end; test "$_fm_rc" -eq 0; or set -g _ROOT_UUID # what a failed call prints is no answer
     set -l _reason "findmnt failed (rc=$_fm_rc)"; test "$_fm_rc" -eq 0; and set _reason "findmnt returned no UUID"; test "$_fm_rc" -eq 127; and set _reason "findmnt absent"
     if test -n "$_ROOT_UUID"; and not string match -qr '^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}\z' -- "$_ROOT_UUID"
         set _reason "invalid UUID shape (got: $_ROOT_UUID)"
@@ -736,6 +743,10 @@ function _ir_check_root_layout --description "_init_runtime sub: Refuse a root t
         set -l _on "$_src"; test "$_dev" = "$_src"; or set _on "$_src ($_dev)" # the resolved node only where it differs from the source
         _err_loud "Root is on $_on — ry-install supports no device-mapper or md RAID root; the HOOKS and /etc/kernel/cmdline it ships carry no sd-encrypt, lvm2, mdadm_udev, or rd.luks.* to assemble one — refusing to deploy"
         _log "ROOT_LAYOUT_REFUSED: source=$_src dev=$_dev"; _pre_dispatch_exit $EXIT_PREFLIGHT
+    end
+    if not string match -qr -- '^/dev/[^/]+\z' "$_dev"; or test "$_cm" = true -a -z "$_fst$_fsr" # no source, one outside /dev, an unresolved LVM link, or neither type nor root: nothing is ruled out
+        _err_loud "Cannot tell the layout of the root filesystem (findmnt: type '$_fst', root '$_fsr', source '$_src') — refusing to deploy"
+        _log "ROOT_LAYOUT_UNREAD: fstype=$_fst fsroot=$_fsr source=$_src"; _pre_dispatch_exit $EXIT_PREFLIGHT
     end
 end
 function _ir_precompute_caches --description "_init_runtime sub: Precompute tmpdir / Wi-Fi-backend caches"
@@ -799,7 +810,7 @@ function _ir_validate_keys --description "_init_runtime sub: Refuse to deploy on
     end
     if not string match -qr '^[a-z][a-z0-9_-]*\z' -- "$CPUPOWER_GOVERNOR"; _err_loud "CPUPOWER_GOVERNOR must match ^[a-z][a-z0-9_-]*\\z (got: "(string escape -- "$CPUPOWER_GOVERNOR")") — refusing to deploy (the domain _grep_cpupower_entry accepts)"; _pre_dispatch_exit $EXIT_PREFLIGHT; end
     if contains -- /etc/nftables.conf $SYSTEM_DESTINATIONS; and not contains -- ipv6.disable=1 $KERNEL_PARAMS # base ICMPv6 is accepted; a service needs its own rule
-        _warn_loud "Dual-stack (KERNEL_PARAMS lacks ipv6.disable=1): the shipped ruleset accepts only the ICMPv6 base set over IPv6 — add any service-specific IPv6 rules to _content__etc_nftables.conf in both scripts and re-run (a hand edit to the managed /etc/nftables.conf is overwritten); this reminder repeats while the token is absent" # loud: install pins QUIET
+        _warn_loud "Dual-stack (KERNEL_PARAMS lacks ipv6.disable=1): the shipped ruleset accepts only the ICMPv6 base set over IPv6 — add any service-specific IPv6 rules to _content__etc_nftables.conf in both scripts, then deploy that one file with $_RY_SELF --install-file /etc/nftables.conf (a hand edit to it is overwritten); this reminder repeats while the token is absent" # loud: install pins QUIET
     end
     if test "$BLACKLIST_AMDXDNA" = false; and begin; contains -- amd_iommu=off $KERNEL_PARAMS; or contains -- iommu=off $KERNEL_PARAMS; end # amdxdna needs the IOMMU; iommu=off disables AMD-Vi
         _err_loud "BLACKLIST_AMDXDNA=false requires the IOMMU (drop amd_iommu=off / iommu=off; set iommu=pt) — refusing to deploy"; _pre_dispatch_exit $EXIT_PREFLIGHT
@@ -826,8 +837,8 @@ function _ir_validate_keys --description "_init_runtime sub: Refuse to deploy on
     for _co in $MKINITCPIO_COMPRESSION_OPTIONS # spliced into a shell array literal; flag charset only
         if not string match -qr -- '^-?[A-Za-z0-9]+\z' "$_co"; _err_loud "MKINITCPIO_COMPRESSION_OPTIONS token invalid: "(string escape -- "$_co")" — refusing to deploy (spliced into a shell-sourced array literal)"; _pre_dispatch_exit $EXIT_PREFLIGHT; end
     end
-    for _kp in $KERNEL_PARAMS # spliced into boot configs; charset excludes shell metachars
-        if not string match -qr -- '^[A-Za-z0-9._,=:/@+%-]+\z' "$_kp"; _err_loud "KERNEL_PARAMS token invalid: "(string escape -- "$_kp")" — refusing to deploy (spliced into a shell-sourced boot config and the kernel cmdline)"; _pre_dispatch_exit $EXIT_PREFLIGHT; end
+    for _kp in $KERNEL_PARAMS # spliced into boot configs; charset excludes shell metachars, and a lone -- would hand every later token to init
+        if not string match -qr -- '^(?!--\z)[A-Za-z0-9._,=:/@+%-]+\z' "$_kp"; _err_loud "KERNEL_PARAMS token invalid: "(string escape -- "$_kp")" — refusing to deploy (spliced into a shell-sourced boot config and the kernel cmdline)"; _pre_dispatch_exit $EXIT_PREFLIGHT; end
     end
     for _mt in $MKINITCPIO_MODULES $MKINITCPIO_HOOKS # plain names (no ? marker): presence checks take them literally
         if not string match -qr -- '^[A-Za-z0-9_-]+\z' "$_mt"; _err_loud "MKINITCPIO_MODULES/HOOKS token invalid: "(string escape -- "$_mt")" — refusing to deploy (plain names only; spliced into a shell-sourced array literal)"; _pre_dispatch_exit $EXIT_PREFLIGHT; end
@@ -856,7 +867,14 @@ function _ir_validate_change_keys --description "_init_runtime sub: Refuse to de
     end
 end
 
-# ── RUNTIME INIT: ORCHESTRATOR (_init_runtime) ──
+# ── RUNTIME INIT: RUN IDENTITY + ORCHESTRATOR (_init_runtime) ──
+function _ir_run_identity --description "_init_runtime sub: Log what this run looked at, to pair it with other logs: boot ID, running kernel, this script's SHA-256, root device, and booted entry"
+    set -l _b (command cat -- /proc/sys/kernel/random/boot_id 2>/dev/null | string match -r -- '^[[:xdigit:]-]{36}$'); set -l _k (command cat -- /proc/sys/kernel/osrelease 2>/dev/null | string match -r -- '^\S+')
+    set -l _s (command sha256sum -- "$_RY_SELF_PATH" 2>/dev/null | string match -rg -- '^\\\\?([[:xdigit:]]{64})'); set -l _r (command findmnt -f -n -v -o SOURCE / 2>/dev/null)
+    set -l _ev /sys/firmware/efi/efivars/LoaderEntrySelected-4a67b082-0a4c-41cf-b6c7-440b29bb8c4f; set -l _e; test -r $_ev; and set _e (command tail -c +5 -- $_ev 2>/dev/null | command tr -d '\\0' | string collect) # systemd-boot's own variable: 4 attribute bytes, then UTF-16
+    for _x in _b _k _s _r _e; test -n "$$_x"; or set $_x unknown; end
+    _log "RUN_IDENTITY: boot_id=$_b kernel=$_k script_sha256=$_s root_dev=$_r entry=$_e" # the entry last: its file name can hold a blank
+end
 function _ir_hw_risk --description "_init_runtime sub: What a wrong-CPU deploy of this run would set"
     test "$MODE" = install-file; or begin; echo "an incorrect kernel cmdline and initramfs MODULES"; return 0; end
     for _kv in "/etc/kernel/cmdline|an incorrect kernel cmdline" "/etc/sdboot-manage.conf|an incorrect kernel cmdline" "/etc/mkinitcpio.conf|incorrect initramfs MODULES"
@@ -865,7 +883,7 @@ function _ir_hw_risk --description "_init_runtime sub: What a wrong-CPU deploy o
     echo "only $INSTALL_FILE_TARGET, no kernel cmdline or initramfs MODULES"
 end
 function _init_runtime --description "Cache root UUID + root-layout and CPU-model gates + validate config + precompute caches"
-    _log "KERNEL_RELEASE: "(command cat -- /proc/sys/kernel/osrelease 2>/dev/null | string match -rg -- '^(\S+)'; or echo unknown)
+    _log "KERNEL_RELEASE: "(command cat -- /proc/sys/kernel/osrelease 2>/dev/null | string match -rg -- '^(\S+)'; or echo unknown); _ir_run_identity
     _ir_resolve_root_uuid; _ir_check_root_layout
     if set -q EXPECTED_CPU_MATCH; and test -n "$EXPECTED_CPU_MATCH"
         set -l _rerun $_RY_SELF; test "$MODE" = install-file; and set _rerun "$_rerun --install-file "(string escape -- "$INSTALL_FILE_TARGET") # this run's mode, as invoked
@@ -1265,11 +1283,16 @@ function _output_broken --description "Mark stderr gone after a failed write; lo
     set -q _RY_HEADER_WRITTEN; or set -ga _RY_PERM_FIX_NOTICES "STDERR_WRITE_FAIL: stderr consumer gone; continuing with JSONL log only" # logged behind the header
     set -q _RY_HEADER_WRITTEN; and not set -q _FOOTER_WRITTEN; and _log "STDERR_WRITE_FAIL: stderr consumer gone; continuing with JSONL log only"; return 0
 end
+function _tty_str --description "_msg_print and _echo sub: Join a message's words; a control byte in a name or value prints as ?"
+    set -l _re '[\x00-\x08\x0a-\x1f\x7f-\x9f\x{f680}-\x{f6ff}]|[^\x{0}-\x{10ffff}]' # a tab stays: the fstab rows quote a line
+    string match -qr -- $_re —; and set _re '[\x00-\x08\x0a-\x1f\x7f]' # a locale that is not UTF-8, before fish 4.2: this script's own dashes are raw bytes too
+    string replace -ra -- $_re '?' "$argv" # quoted, not piped: a pipe splits at a newline before the pattern sees it
+end
 function _msg_print --argument-names level --description "Internal: leveled message to stderr"
     set -l _force false
     set -l _msg_start 2 # _msg_start indexes msg in argv
     if test "$level" = --force; set _force true; set level $argv[2]; set _msg_start 3; end
-    set -l msg (string join -- " " $argv[$_msg_start..]); test -z "$msg"; and return 0
+    set -l msg (_tty_str $argv[$_msg_start..]); test -z "$msg"; and return 0
     if test "$_force" = false; test "$QUIET" = false; or return 0; end
     set -q _RY_OUTPUT_BROKEN; and return 0
     if test "$_RY_NO_COLOR" = true; or not test -t 2; printf '[%s] %s\n' "$level" "$msg" >&2; or _output_broken; return 0; end # a failed write (EPIPE) marks stderr gone
@@ -1337,7 +1360,7 @@ end
 function _warn_loud_cont --description "Continuation for _warn_loud: same routing, no VERIFY_WARN bump"; set -l msg (string join -- " " $argv); test -n "$msg"; or return 0; _log "WARN: $msg"; _msg_print --force WARN $argv; end
 function _echo --description "Print a plain message without level prefix"
     set -q argv[1]; and _log "ECHO: $argv"
-    if test "$QUIET" = false; and not set -q _RY_OUTPUT_BROKEN; printf '%s\n' (string join ' ' -- $argv) >&2; or _output_broken; end
+    if test "$QUIET" = false; and not set -q _RY_OUTPUT_BROKEN; printf '%s\n' (_tty_str $argv) >&2; or _output_broken; end
 end
 
 # ── PROGRESS BAR (PINNED BOTTOM ROW WITH SCROLL REGION) ──
@@ -1447,17 +1470,30 @@ function _run_resolve_timeout --description "_run_effective_timeout and _fstab_a
     end
     echo $_RY_RUN_TIMEOUT_DEFAULT
 end
+function _run_cap_lines --description "_run_emit_stream sub: Echo argv, a line past 2,000 characters cut and marked; rc 1 when one was"
+    set -l _rc 0
+    for _l in $argv
+        set -l _n (string length -- "$_l"); test "$_n" -gt 2000; and begin; set _l (string sub -l 2000 -- "$_l")" [+"(math $_n - 2000)" chars]"; set _rc 1; end
+        printf '%s\n' "$_l"
+    end
+    return $_rc
+end
+function _run_show_last --description "_run_emit_stream sub: Print the last 5 of argv to stderr, headed by how many came before them"
+    set -l _more (math (count $argv) - 5); test "$_more" -gt 0; and printf '[... %d more in the log ...]\n' $_more >&2
+    printf '%s\n' $argv[-5..-1] >&2; or _output_broken
+end
 function _run_emit_stream --argument-names label_tag tmpfile ret cap --description "_run sub: Capture stream, log, emit per QUIET/rc"
     test -s "$tmpfile"; or return 0
     set -l _total (command wc -l -- "$tmpfile" 2>/dev/null | string match -rg -- '^\s*(\d+)'); set -l _last_byte (command tail -c1 -- "$tmpfile" 2>/dev/null)
     test -n "$_last_byte"; and string match -qr '^\d+$' -- "$_total"; and set _total (math $_total + 1)
-    set -l _captured; set -l _elided; set -l _tail_cap (math "min(100, floor($cap / 2))"); set -l _head_cap (math "max(1, $cap - $_tail_cap)"); set -l _need_tail false # head+tail<=cap, elided>=0 for cap>=1
+    string match -qr '^\d+$' -- "$_total"; or _log "$label_tag""_LINE_COUNT_UNREAD: wc gave no count — at most $cap lines logged"
+    set -l _cut false; set -l _elided; set -l _tail_cap (math "min(100, floor($cap / 2))"); set -l _head_cap (math "max(1, $cap - $_tail_cap)"); set -l _need_tail false # head+tail<=cap, elided>=0 for cap>=1
     string match -qr '^\d+$' -- "$_total"; and test "$_total" -gt "$cap"; and set _need_tail true
     set -l _head_n $cap; test "$_need_tail" = true; and set _head_n $_head_cap
-    for _l in (command head -n $_head_n -- "$tmpfile"); test (string length -- "$_l") -gt 2000; and set _l (string sub -l 2000 -- "$_l"); set -a _captured "$_l"; end # 2000-char/line cap for JSONL
+    set -l _captured (_run_cap_lines (command head -n $_head_n -- "$tmpfile")); or set _cut true # 2000-char/line cap for JSONL
     if test "$_need_tail" = true
         set -a _captured "[... "(math $_total - $_head_cap - $_tail_cap)" lines elided ...]"
-        for _l in (command tail -n $_tail_cap -- "$tmpfile"); test (string length -- "$_l") -gt 2000; and set _l (string sub -l 2000 -- "$_l"); set -a _captured "$_l"; end
+        set -a _captured (_run_cap_lines (command tail -n $_tail_cap -- "$tmpfile")); or set _cut true
     end
     _log "$label_tag: "(string join -- " | " $_captured)
     test "$_need_tail" = true; and _log "$label_tag""_TRUNCATED: total_lines=$_total head_cap=$_head_cap tail_cap=$_tail_cap"
@@ -1465,16 +1501,16 @@ function _run_emit_stream --argument-names label_tag tmpfile ret cap --descripti
         set -l _bytes (command stat -c '%s' -- "$tmpfile" 2>/dev/null); string match -qr '^\d+$' -- "$_bytes"; or set _bytes 0
         set -l _sha (command sha256sum -- "$tmpfile" 2>/dev/null | string match -rg -- '^(\S+)'); test -n "$_sha"; or set _sha ERR
         set -l _mid_s (math $_head_cap + 1); set -l _mid_e (math $_total - $_tail_cap) # scan elided region only (head/tail already in JSONL)
-        set _elided (command awk -v s=$_mid_s -v e=$_mid_e 'NR>e{exit} NR>=s && /^(error: |==> ERROR: |(Interrupt|Hangup) signal received|:: (Processing package changes|Running (pre|post)-transaction hooks|.* (are in conflict|required by )))/ {print substr($0, 1, 2000)}' "$tmpfile" 2>/dev/null) # reader lines from the elided middle
-        set -l _hits (command awk -v s=$_mid_s -v e=$_mid_e 'NR>e{exit} NR>=s && tolower($0) ~ /error|fatal|fail|warning|cannot|denied|conflict|corrupt|missing|unable/ {print NR": "$0; c++; if (c==10) exit}' "$tmpfile" 2>/dev/null)
-        set -l _hits_capped
-        for _h in $_hits; test (string length -- "$_h") -gt 2000; and set _h (string sub -l 2000 -- "$_h"); set -a _hits_capped "$_h"; end
-        _log "$label_tag""_OVERFLOW_ANALYSIS: lines=$_total bytes=$_bytes sha256=$_sha elided="(math $_total - $_head_cap - $_tail_cap)" mid_diag_hits="(count $_hits_capped)" kept="(count $_elided)
-        test (count $_hits_capped) -gt 0; and _log "$label_tag""_OVERFLOW_DIAG: "(string join -- ' | ' $_hits_capped)
+        set _elided (command awk -v s=$_mid_s -v e=$_mid_e 'NR>e{exit} NR>=s && /^(error: |==> ERROR: |(Interrupt|Hangup) signal received|:: (Processing package changes|Running (pre|post)-transaction hooks|.* (are in conflict|required by )))/ {print}' "$tmpfile" 2>/dev/null); set _elided (_run_cap_lines $_elided); or set _cut true # reader lines from the elided middle
+        set -l _hits (command awk -v s=$_mid_s -v e=$_mid_e 'NR>e{exit} NR>=s && tolower($0) ~ /error|fatal|fail|warning|cannot|denied|conflict|corrupt|missing|unable/ {if (++c <= 10) print NR": "$0} END {print c + 0}' "$tmpfile" 2>/dev/null); set -l _hit_n $_hits[-1] # the first ten, then the count of them all
+        set -q _hits[1]; and set --erase _hits[-1]; set _hits (_run_cap_lines $_hits); or set _cut true
+        _log "$label_tag""_OVERFLOW_ANALYSIS: lines=$_total bytes=$_bytes sha256=$_sha elided="(math $_total - $_head_cap - $_tail_cap)" mid_diag_hits=$_hit_n kept="(count $_elided)
+        test (count $_hits) -gt 0; and _log "$label_tag""_OVERFLOW_DIAG: "(string join -- ' | ' $_hits)
         set -l _kl $_elided; test (count $_elided) -gt 15; and set _kl $_elided[1..10] "[... "(math (count $_elided) - 15)" kept lines elided ...]" $_elided[-5..-1] # first 10, last 5: the QUIET summary reads from the end
         set -q _elided[1]; and _log "$label_tag""_OVERFLOW_KEPT: "(string join -- ' | ' $_kl)
     end
     set -l _cap_all $_captured; set -q _elided[1]; and set _cap_all $_captured[1..(math $_head_cap + 1)] $_elided $_captured[(math $_head_cap + 2)..-1] # file order: kept lines follow the marker
+    test "$_cut" = true; and _log "$label_tag""_LINES_CUT: cap=2000 characters; each cut line ends with [+N chars]"
     test "$label_tag" = STDERR; and set -g _RY_RUN_ERR_CAP $_cap_all # callers read it: an rc-0 pacman can still log errors
     test "$label_tag" = STDOUT; and set -g _RY_RUN_OUT_CAP $_cap_all
     if not set -q _RY_OUTPUT_BROKEN
@@ -1483,10 +1519,10 @@ function _run_emit_stream --argument-names label_tag tmpfile ret cap --descripti
         else if test "$label_tag" = STDERR; and test "$ret" -ne 0
             set -l _show (string match -rie -- '^:: |\b(?:error|fatal|failed|cannot|denied|conflict)|\bexists in\b' $_cap_all)
             test (count $_show) -gt 0; or set _show $_cap_all # error lines come last: pacman --needed opens with warnings
-            printf '%s\n' $_show[-5..-1] >&2; or _output_broken
+            _run_show_last $_show
         else if test "$ret" -ne 0 # stdout: pacman names the packages behind a refused transaction there
             set -l _show (string match -r -- '^:: (?:\S+ and \S+ are in conflict(?: \(.*\))?|.+ required by \S+|package \S+ does not have a valid architecture)$' $_cap_all)
-            if set -q _show[1]; printf '%s\n' $_show[-5..-1] >&2; or _output_broken; end
+            set -q _show[1]; and _run_show_last $_show
         end
     end
 end
@@ -1553,6 +1589,7 @@ function _ry_check_deps --description "Verify required commands, GNU df --output
     end
     if test (count $missing) -gt 0; _err "Missing required commands: $missing"; _log "DEPS_CHECK_FAIL: missing=$missing"; return 1; end
     if not command env LC_ALL=C df --output=avail / >/dev/null 2>&1; _err "df(1) lacks --output flag — GNU coreutils required (busybox/uutils not supported)"; _log "DEPS_CHECK_FAIL: df lacks --output"; return 1; end
+    set -l _dbp (_pac_read pacman-conf DBPath 2>/dev/null | string trim -r -c / --); if test -n "$_dbp"; and test "$_dbp" != /var/lib/pacman; _err "pacman's DBPath is $_dbp — not supported: the lock and package-record checks read /var/lib/pacman"; _log "DEPS_CHECK_FAIL: DBPath=$_dbp"; return 1; end
     _resolve_systemd_ver
     if test -z "$_RY_SYSTEMD_VER"; _err "Cannot determine systemd version (systemctl --version unparsable) — refusing to install (systemd ≥ 250 is a hard requirement)"; _log "DEPS_CHECK_FAIL: systemd version unparsable"; return 1; end
     if test "$_RY_SYSTEMD_VER" -lt 250; _err "systemd $_RY_SYSTEMD_VER < 250 — refusing to install (upgrade systemd first)"; _log "DEPS_CHECK_FAIL: systemd $_RY_SYSTEMD_VER < 250"; return 1; end
@@ -1561,7 +1598,7 @@ function _ry_check_deps --description "Verify required commands, GNU df --output
     test (count $_opt_missing) -gt 0; and _warn_loud "Expected tools not found (from base packages): $_opt_missing"; _log "DEPS_CHECK_OK"; return 0
 end
 function _ry_check_network --description "Verify network connectivity"
-    _log "NET_CHECK_START"; set -l _idx 0; set -l _crc 0
+    _log "NET_CHECK_START"; set -l _idx 0; set -l _crc 0; set -l _crcs
     for _host in archlinux.org cloudflare.com
         set _idx (math $_idx + 1)
         _run sudo -n curl -q -s -o /dev/null --connect-timeout 3 --max-time 5 "https://$_host"; set _crc $status # as root, as pacman runs: sudo drops the caller's proxy and CA variables; -q first: no ~/.curlrc options steer the rc checks below; no -f: a host that answers with an HTTP error status is reached, and pacman's mirrors are other hosts
@@ -1577,8 +1614,9 @@ function _ry_check_network --description "Verify network connectivity"
             _err "Network connectivity: not checked ($_nr[1])"
             set -g _RY_NET_FAIL_EVIDENCE "not checked ($_nr[1])"; _log "NET_CHECK_$_nr[2]: host=$_host"; return 1
         end
-        _log "NET_CHECK_HOST_FAIL: host=$_host curl_rc=$_crc"
+        _log "NET_CHECK_HOST_FAIL: host=$_host curl_rc=$_crc"; set -a _crcs $_crc
     end
+    set _crc (string match -r -- '^(?:58|77|35|51|60|83|90|91)\z' $_crcs)[1] # either host's certificate or TLS failure explains more than the other's timeout
     if contains -- "$_crc" 58 77 # curl could not load its certificates: no handshake tried
         _err "Network connectivity: curl cannot load its certificates (curl rc=$_crc) — check SSL_CERT_FILE and CURL_CA_BUNDLE in root's environment (sudo env), or reinstall ca-certificates"
         set -g _RY_NET_FAIL_EVIDENCE "CA store unreadable (curl rc=$_crc)"; _log "NET_CHECK_FAIL: $_RY_NET_FAIL_EVIDENCE"; return 1
@@ -1632,20 +1670,21 @@ function _check_avail --argument-names path divisor unit crit warn --description
     end
     return 0
 end
-function _packages_need --description "_packages_fit sub: Bytes that the missing PKGS_ADD and EXPECTED_VULKAN_PKGS members and what they pull take, downloaded and installed; nothing when none is missing or pacman has no figures"
-    set -l _have (_pac_read pacman -Qq 2>/dev/null); or return 0
+function _packages_need --description "_packages_fit sub: Bytes that the missing PKGS_ADD and EXPECTED_VULKAN_PKGS members and what they pull take, downloaded and installed; nothing when none is missing; rc 1 when pacman has no figures"
+    set -l _have (_pac_read pacman -Qq 2>/dev/null); or return 1
     set -l _miss (for _p in $PKGS_ADD $EXPECTED_VULKAN_PKGS; contains -- "$_p" $_have; or echo $_p; end); set -q _miss[1]; or return 0
-    set -l _get (_pac_read pacman -Sp --needed --print-format '%s %r/%n' -- $_miss 2>/dev/null); and set -q _get[1]; or return 0 # %s: the download, 0 when it is cached
+    set -l _get (_pac_read pacman -Sp --needed --print-format '%s %r/%n' -- $_miss 2>/dev/null); and set -q _get[1]; or return 1 # %s: the download, 0 when it is cached
     printf '%s\n' $_get | command awk '{ s += $1 } END { printf "%.0f\n", s }'
     _pac_read pacman -Si -- (string replace -r -- '^\S+ ' '' $_get) 2>/dev/null | command awk '/^Installed Size/ { s += $4 * ($5 == "GiB" ? 2 ^ 30 : $5 == "MiB" ? 2 ^ 20 : $5 == "KiB" ? 2 ^ 10 : 1) } END { printf "%.0f\n", s }'
 end
 function _packages_fit --description "_ry_check_disk_space sub: Refuse when the filesystem of /usr has no room for the files of the packages to add, or the one of pacman's cache none for their downloads"
-    set -l _need (_packages_need); set -q _need[2]; or return 0 # the thresholds alone
+    set -l _need (_packages_need); or _log "DISK_CHECK_PACKAGES_SKIP: pacman has no figures for the packages to add — the thresholds alone decide"
+    set -q _need[2]; or return 0 # the thresholds alone
     set -l _at /usr (_pac_read pacman-conf CacheDir 2>/dev/null)[1]; set -l _dev (command stat -L -c '%d' -- / $_at 2>/dev/null); set -l _root $_dev[1]; set --erase _dev[1]; set -l _sum $_need[2] $_need[1]
     test "$_dev[1]" = "$_dev[2]"; and set _at /usr; and set _sum (math "$_need[1] + $_need[2]") # one filesystem for both: the downloads stay in the cache
     for _i in (command seq (count $_at))
         test (command stat -f -c '%T' -- $_at[$_i] 2>/dev/null; or echo unread) = btrfs; and continue # its compression can make them fit
-        set -l _free (command stat -f -c '%a*%S' -- $_at[$_i] 2>/dev/null); string match -qr '^\d+\*\d+$' -- "$_free"; or continue; set _free (math "$_free") # %a: pacman's CheckSpace leaves out the blocks reserved for root, as df does
+        set -l _free (command stat -f -c '%a*%S' -- $_at[$_i] 2>/dev/null); string match -qr '^\d+\*\d+$' -- "$_free"; or begin; _log "DISK_CHECK_PACKAGES_SKIP: at=$_at[$_i] free space unread"; continue; end; set _free (math "$_free") # %a: pacman's CheckSpace leaves out the blocks reserved for root, as df does
         _log "DISK_CHECK_PACKAGES: at=$_at[$_i] download=$_need[1] installed=$_need[2] needed=$_sum[$_i] free=$_free"
         test "$_free" -ge "$_sum[$_i]"; and continue
         set -l _on $_at[$_i]; test "$_dev[$_i]" = "$_root"; and set _on /
@@ -1659,11 +1698,12 @@ function _ry_check_disk_space --description "Verify sufficient free disk space f
     if not _check_avail / 1073741824 GiB $ROOT_AVAIL_CRIT $ROOT_AVAIL_WARN; _log "DISK_CHECK_FAIL: /"; return 1; end
     if test "$MODE" = install; and not _packages_fit; _log "DISK_CHECK_FAIL: packages to add"; return 1; end # --install-file adds none
     set -l _boot_mnt (command findmnt -no TARGET -T /boot 2>/dev/null | string trim --)[-1] # mount holding /boot: a link resolves
-    if test -n "$_boot_mnt"; and test "$_boot_mnt" != /
+    if test "$_boot_mnt" != /; and test -e /boot # no answer from findmnt is no proof that /boot is on /: check it as well
+        test -n "$_boot_mnt"; or _log "DISK_CHECK_BOOT_MOUNT_UNREAD: findmnt named no mount holding /boot — checking the space at /boot itself"
         if not _check_avail /boot 1048576 MiB $BOOT_SPACE_CRIT $BOOT_SPACE_WARN; _log "DISK_CHECK_FAIL: /boot"; return 1; end
     else
         _info "  /boot is not a separate mount — its free space is covered by the / check"
-        _log "DISK_CHECK_BOOT_NOT_SEPARATE: mount holding /boot='$_boot_mnt' (/ or none); skipping dedicated /boot gate"
+        _log "DISK_CHECK_BOOT_NOT_SEPARATE: mount holding /boot='$_boot_mnt'; skipping dedicated /boot gate"
     end
     _log "DISK_CHECK_OK"; return 0
 end
@@ -1672,8 +1712,8 @@ end
 function _mkinitcpio_hook_exists --argument-names hook --description "Find a HOOKS entry's build script in an initcpio install dir (0 found, 1 absent, 2 sudo lapsed)"
     test -z "$hook"; and return 1
     for _d in /etc/initcpio/install /usr/lib/initcpio/install; test -f "$_d/$hook"; and return 0; end # this user first: no sudo exec per hook
-    sudo -n true 2>/dev/null; or return 2 # lapsed: no verdict either way
     for _d in /etc/initcpio/install /usr/lib/initcpio/install; sudo -n test -f "$_d/$hook" 2>/dev/null; and return 0; end # mkinitcpio reads them as root
+    sudo -n true 2>/dev/null; or return 2 # lapsed: no verdict either way
     return 1
 end
 function _vmh_existence_only --description "_ry_validate_mkinitcpio_hooks sub: Existence-only path: one _ok, _warn, or _fail row per hook"
@@ -1733,6 +1773,13 @@ end
 function _db_rec_cut --argument-names rec --description "_kernel_hooks_owed and _ip_unwritten sub: True when pacman left this record of a package incomplete"
     not test -s "$rec/desc"; or begin; not test -s "$rec/files"; and command grep -q -- '^%SIZE%$' "$rec/desc"; end # a full disk leaves both empty, a killed pacman neither; a package without files has no size
 end
+function _kimg_same --argument-names pkg img --description "True when a kernel image in \$BOOT is its package's, byte for byte or signed for Secure Boot"
+    set -l _sz (sudo -n stat -L -c '%s' -- "$pkg" "$img" 2>/dev/null); set -q _sz[2]; and test "$_sz[1]" -gt 512; and test "$_sz[2]" -ge "$_sz[1]"; or return 1
+    sudo -n cmp -s -i 512 -n (math $_sz[1] - 512) -- "$pkg" "$img" 2>/dev/null; or return 1
+    set -l _hd (sudo -n cmp -l -n 512 -- "$pkg" "$img" 2>/dev/null | count); contains -- "$pipestatus[1]" 0 1; or return 1
+    if test "$_sz[2]" -eq "$_sz[1]"; test "$_hd" -eq 0; return $status; end
+    test "$_hd" -ge 1; and test "$_hd" -le 12 # a signature (sbctl) is appended, its place written to the PE header in the first 512 bytes: 8 bytes, and 4 of a checksum
+end
 function _kernel_hooks_owed --description "_ry_validate_mkinitcpio_modules, _db_locked_err, _pbs_check_kernels, and _idf_boot_crit_banner sub: Packages of the installed kernels whose pacman hooks left no modules.dep.bin, preset, or current image in \$BOOT (rc 2: a sudo lapse left an image uncompared; 3: all but linux-cachyos-eac are built as UKIs alone); _RY_KERNELS: all installed ones; _RY_KERNEL_CUT: their incomplete pacman entries, whatever the hooks left"
     set -l _boot (_resolve_boot_path); test -n "$_boot"; or set _boot /boot
     set -l _db /var/lib/pacman/local/*-*-*; set -l _iq (string match -rg -- '/([^/]+)-[^-/]+-[^-/]+\z' $_db); set -l _owed; set -l _whole; set -l _uki; set -l _rc 0; set -g _RY_KERNEL_CUT
@@ -1743,15 +1790,15 @@ function _kernel_hooks_owed --description "_ry_validate_mkinitcpio_modules, _db_
         set -l _kd (path dirname -- "$_pb"); set -l _own
         for _fl in (string match -r -- '^.*/'(string escape --style=regex -- "$_kn")'-[^-/]+-[^-/]+\z' $_db)/files; test -f "$_fl" -a -r "$_fl"; and set -a _own (string match -rg -- '^usr/lib/modules/([^/]+)/vmlinuz$' <"$_fl"); end # in every record: pacman tolerates an older one beside the current, left by an old copy of its database
         set -q _own[1]; and not contains -- (path basename -- "$_kd") $_own; and continue # the package's file list names another tree: kernel-modules-hook kept this one from the version before, and its image is not the installed kernel's
-        test -s "$_kd/modules.dep.bin"; or continue # the index that kmod reads: a power cut can leave it empty, and a full disk only a part of modules.dep, which depmod writes first
+        command grep -qas '[[:graph:]]' -- "$_kd/modules.dep.bin"; or continue # the index that kmod reads: a power cut can leave it empty, or of NUL bytes, and a full disk only a part of modules.dep, which depmod writes first
         set -l _pf "/etc/mkinitcpio.d/$_kn.preset"; test -f "$_pf"; or sudo -n test -f "$_pf" 2>/dev/null; or not sudo -n true 2>/dev/null; or continue # this user may not see it; lapsed: the comparison below gives no verdict either
         set -l _su false; test -r "$_pf"; or set _su true; set -l _pl (_as $_su grep -E '^[[:space:]]*[[:alnum:]_]+_(uki|image|kver)=' -- "$_pf" 2>/dev/null)
-        if string match -qr -- '_(uki|efi_image)=' $_pl
+        if string match -qr -- '_(uki|efi_image)=["\']?[^"\'\s#]' $_pl
             string match -qr -- 'ALL_kver=["\']?/usr/lib/modules/' $_pl; and set -a _whole "$_kn"; and set -a _uki "$_kn"; and continue # as sdboot-manage does with USE_UKI=yes: the hooks then copy no image to $BOOT
             string match -qr -- '(?<!_efi)_image=["\']?[^"\']' $_pl; or set -a _uki "$_kn" # as in mkinitcpio's template with its UKI line in force instead: no initramfs, so sdboot-manage writes no entry
         end
-        set -l _ks (command stat -L -c '%s' -- "$_kd/vmlinuz" 2>/dev/null); or continue
-        sudo -n cmp -s -i 512 -n (math $_ks - 512) -- "$_kd/vmlinuz" "$_boot/vmlinuz-$_kn" 2>/dev/null; or begin; not sudo -n true 2>/dev/null; and set _rc 2; end; and set -a _whole "$_kn" # a Secure Boot signature (sbctl) rewrites the PE header in the first 512 bytes and is appended; lapsed: no verdict on the image
+        test -s "$_kd/vmlinuz"; or continue
+        _kimg_same "$_kd/vmlinuz" "$_boot/vmlinuz-$_kn"; or begin; not sudo -n true 2>/dev/null; and set _rc 2; end; and set -a _whole "$_kn" # lapsed: no verdict on the image
     end
     set -l _np /usr/lib/modules/*/pkgbase; set -q _np[1]; and set _np (command grep -D skip -sl '[[:graph:]]' $_np) # those that name a kernel: a power cut leaves one empty, a full disk one of NUL bytes; -D skip: no wait on a FIFO
     set -l _bare (for _kd in /usr/lib/modules/*-*; contains -- "$_kd/pkgbase" $_np; or path basename -- "$_kd"; end | string replace -a -- - .)
@@ -1807,7 +1854,7 @@ end
 function _db_locked_err --description "_install_preflight and _ry_do_install_file sub: ERR for pacman's lock; a pacman that died holding it can have left a kernel that does not boot"
     _err "pacman database is locked (/var/lib/pacman/db.lck) — another pacman may be running, or it is a stale lock from a crashed run"
     set -l _ko; _db_lck_held; or test (_pbs_check_kernels (_resolve_boot_path)) = 0; or set _ko (_kernel_hooks_owed)
-    if set -q _ko[1]; _err_cont "  Before any reboot, reinstall the kernel, so that its pacman hooks run: "(_syu_cmd $_ko)" — then re-run"; else; _err_cont "  Remove the lock file manually if no package manager is running"; end
+    if set -q _ko[1]; _err_cont "  Before any reboot, reinstall the kernel, so that its pacman hooks run: "(_syu_cmd $_ko)" — then run the same command again"; else; _err_cont "  Remove the lock file manually if no package manager is running"; end
     set --erase -g _RY_BOOT_CRIT_PENDING # _pbs_check_kernels set it: with the advice out, exit 3 owes no banner
 end
 function _trees_unowned --description "_ry_validate_mkinitcpio_modules sub: The module trees of argv that no package owns and that name an installed kernel or none: of a half-written kernel, whose file list is empty, or left behind by its upgrade"
@@ -1845,7 +1892,7 @@ function _ry_validate_mkinitcpio_modules --description "Validate mkinitcpio MODU
                 set _miss (for _kv in $_miss; contains -- "$_kv" $_left; or echo "$_kv"; end); set -q _miss[1]; or continue
             end
             _err "Required module not found: amdgpu for $_miss (gfx1151 KMS depends on it) — refusing to deploy"; set _errors (math $_errors + 1)
-            set -q _ko[1]; and _err_cont "  Before any reboot, reinstall the kernel, so that its pacman hooks run: $_cmd — then re-run" # without modules.dep.bin modinfo finds no module
+            set -q _ko[1]; and _err_cont "  Before any reboot, reinstall the kernel, so that its pacman hooks run: $_cmd — then run the same command again" # without modules.dep.bin modinfo finds no module
         else
             _warn_loud "Module may not exist: $mod for $_miss (continuing anyway)" # loud: install pins QUIET
         end
@@ -2064,24 +2111,26 @@ function _awf_symlink_check --argument-names dst tmpfile use_sudo --description 
     test "$_sym_rc" -eq 2; and _fail "→ $dst (sudo cache lapsed during post-write symlink check — aborting)"; and return 1
     return 0
 end
-function _ry_mode_drift --argument-names dst use_sudo perms --description "Emit the current mode when it differs from the managed contract, else nothing"
+function _ry_mode_drift --argument-names dst use_sudo perms --description "Emit the current mode when it differs from the managed contract, else nothing (rc 2: unread)"
     test "$use_sudo" = true; and string match -q '/boot/*' -- "$dst"; and return 1 # vfat synthesizes modes from mount options; a user file is not on the ESP
-    _is_symlink "$dst" $use_sudo; test $status -ne 1; and return 1 # a link (or a lapsed probe): its own mode is moot
-    set -l _cur (_as $use_sudo stat -c '%a' -- "$dst" 2>/dev/null | string trim --); test -z "$_cur"; and return 1
+    _is_symlink "$dst" $use_sudo; set -l _ln $status; test "$_ln" -eq 0; and return 1; test "$_ln" -eq 1; or return 2 # a link: its own mode is moot; a lapsed probe: no verdict
+    set -l _cur (_as $use_sudo stat -c '%a' -- "$dst" 2>/dev/null | string trim --); test -z "$_cur"; and return 2
     test "$_cur" = (string replace -r '^0+(?=.)' '' -- "$perms"); and return 1
     printf '%s' (string pad -w 4 -c 0 -- "$_cur") # 0644 form, as the contract
 end
-function _ry_owner_drift --argument-names dst --description "Emit a system dst's owner when it is not root:root, else nothing"
+function _ry_owner_drift --argument-names dst --description "Emit a system dst's owner when it is not root:root, else nothing (rc 2: unread)"
     string match -q '/boot/*' -- "$dst"; and return 1 # vfat synthesizes owners from mount options
-    _is_symlink "$dst" true; test $status -ne 1; and return 1 # a link (or a lapsed probe): its owner is moot
-    set -l _ow (sudo -n stat -c '%U:%G' -- "$dst" 2>/dev/null | string trim --); test -n "$_ow"; and test "$_ow" != root:root; or return 1
+    _is_symlink "$dst" true; set -l _ln $status; test "$_ln" -eq 0; and return 1; test "$_ln" -eq 1; or return 2 # a link: its owner is moot; a lapsed probe: no verdict
+    set -l _ow (sudo -n stat -c '%U:%G' -- "$dst" 2>/dev/null | string trim --); test -n "$_ow"; or return 2; test "$_ow" != root:root; or return 1
     printf '%s' "$_ow"
 end
 function _ry_mode_repair --argument-names dst use_sudo perms --description "_ry_install_file sub: Restore the managed mode and root owner after content-unchanged drift"
-    set -l cur (_ry_mode_drift "$dst" "$use_sudo" "$perms") # read before any chown: it clears setuid/setgid
-    set -l _ow; test "$use_sudo" = true; and set _ow (_ry_owner_drift "$dst")
-    if test "$use_sudo" = true; and not string match -q '/boot/*' -- "$dst"; and test -z "$_ow"; and not sudo -n true 2>/dev/null # an unchanged --install-file may run no later sudo step that names the lapse
-        set -l _un "mode or owner"; test -n "$cur"; and set _un owner; _warn "  $dst: $_un not checked (sudo cache lapsed)"; _log "MODE_DRIFT_UNPROBED: dst=$dst (sudo lapse: $_un unread)"
+    set -l cur (_ry_mode_drift "$dst" "$use_sudo" "$perms"); set -l _mr $status # read before any chown: it clears setuid/setgid
+    set -l _ow; set -l _or 1; if test "$use_sudo" = true; set _ow (_ry_owner_drift "$dst"); set _or $status; end
+    if contains -- 2 $_mr $_or # an unchanged --install-file may run no later sudo step that names the lapse
+        set -l _un "mode or owner"; test "$_mr" -eq 2; or set _un owner; test "$_or" -eq 2; or set _un mode
+        set -l _why "stat failed"; set -l _lw "stat failed"; test "$use_sudo" = true; and not sudo -n true 2>/dev/null; and set _why "sudo cache lapsed"; and set _lw "sudo lapse"
+        _warn "  $dst: $_un not checked ($_why)"; _log "MODE_DRIFT_UNPROBED: dst=$dst ($_lw: $_un unread)"
     end
     if test -n "$_ow"
         if _run sudo -n chown -h root:root -- "$dst"
@@ -2160,7 +2209,12 @@ function _awf_unmark_absent --description "_atomic_write_file and _dc_sweep_tmpf
     end
     set -g _RY_ABSENT_NEW
 end
-function _awf_make_backup --argument-names dst use_sudo --description "_atomic_write_file and _fstab_atomic_replace sub: Create the .ry.bak copy before overwrite, and the write-once .ry.orig copy or .ry.absent marker"
+function _awf_older_copy --argument-names dst use_sudo --description "_awf_make_backup sub: Echo a usable older copy of dst, or its .ry.absent marker (rc 1: none confirmed)"
+    set -l _base (string replace -r -- (string escape --style=regex -- "$_RY_BACKUP_SUFFIX")'$' '' (_ry_bak_path "$dst"))
+    for _c in "$_base$_RY_BACKUP_SUFFIX" "$_base.ry.orig" "$dst$_RY_BACKUP_SUFFIX" "$dst.ry.orig"; _awf_probe $use_sudo -f "$_c" -a -s "$_c" -a ! -L "$_c"; and echo "$_c"; and return 0; end
+    _awf_probe $use_sudo -f "$_base.ry.absent" -a ! -L "$_base.ry.absent"; and echo "$_base.ry.absent"
+end
+function _awf_make_backup --argument-names dst use_sudo --description "_atomic_write_file and _fstab_atomic_replace sub: Create the .ry.bak copy before overwrite, and the write-once .ry.orig copy or .ry.absent marker (rc 1: no copy made or confirmed — keep dst)"
     set -l _bak (_ry_bak_path "$dst"); set -g _RY_BACKUP_LAST "" # the .ry.bak this call wrote: restore trusts only that one
     if test "$use_sudo" = true
         sudo -n test ! -f "$dst" 2>/dev/null; and begin; _awf_mark_absent "$dst" $use_sudo; return 0; end # absent: nothing to back up, but the uninstall must know; a refused or killed sudo never says so: it leaves it to the copy, which says why it failed
@@ -2171,8 +2225,8 @@ function _awf_make_backup --argument-names dst use_sudo --description "_atomic_w
         _as $use_sudo rm -f -- "$_bak" 2>/dev/null; and _log "BACKUP_SYMLINK_REMOVED: $_bak"
     end
     test -d "$_RY_BACKUP_DIR"; or command mkdir -m 0700 -- "$_RY_BACKUP_DIR" 2>/dev/null; or _log "BACKUP_DIR_MKDIR_FAIL: $_RY_BACKUP_DIR" # made on first use: no early exit has one to remove
-    set -l _orig (string replace -r -- (string escape --style=regex -- "$_RY_BACKUP_SUFFIX")'$' .ry.orig "$_bak"); set -l _orig_lost false; set -l _keep_bak false; set -l _seed failed # write-once: the oldest copy there is, the one the uninstall restores
-    set -l _had false; set -l _un; set -l _if "" # _un: a copy with no verdict
+    set -l _orig (string replace -r -- (string escape --style=regex -- "$_RY_BACKUP_SUFFIX")'$' .ry.orig "$_bak"); set -l _keep_bak false; set -l _seed failed # write-once: the oldest copy there is, the one the uninstall restores
+    set -l _had false; set -l _un # _un: a copy with no verdict
     for _c in "$_orig" (string replace -r -- '\.ry\.orig$' .ry.absent "$_orig"); _awf_probe $use_sudo -e "$_c"; set -l _p $status; test "$_p" -eq 0; and set _had true; test "$_p" -eq 2; and set _un "$_c"; end # a marked file had no original
     if test "$_had" = false
         set -l _from "$dst"
@@ -2180,15 +2234,13 @@ function _awf_make_backup --argument-names dst use_sudo --description "_atomic_w
             _awf_probe $use_sudo -f "$_c" -a -s "$_c" -a ! -L "$_c"; set -l _p $status; test "$_p" -eq 0; and set _from "$_c"; test "$_p" -eq 2; and set _un "$_c" # an empty copy never seeds it
         end
         if set -q _un[1] # it may be the oldest copy
-            set _seed "not made (the probe of $_un gave no answer)"; set _if "unless that copy exists, "; _log "BACKUP_ORIG_UNPROBED: $_un (the next rewrite retries)"
-            if contains -- "$_from" "$dst" "$_bak" # no older copy found: .ry.bak, if it can seed it, is the retry's source; if not, dst holds the only original
-                _awf_probe $use_sudo -f "$_bak" -a -s "$_bak"; test $status -eq 1; and set _orig_lost true; or set _keep_bak true
-            end
+            set _seed "not made (the probe of $_un gave no answer)"; _log "BACKUP_ORIG_UNPROBED: $_un (the next rewrite retries)"
+            contains -- "$_from" "$dst" "$_bak"; and _awf_probe $use_sudo -f "$_bak" -a -s "$_bak" -a ! -L "$_bak"; and set _keep_bak true # no older copy found: .ry.bak, if it can seed it, is the retry's source
         else if _awf_copy_whole $use_sudo "$_from" "$_orig"
             _log "BACKUP_ORIG_CREATED: $_from → $_orig"
         else
             set -l _key BACKUP_ORIG_FAIL; set -l _nr (_run_norun); and begin; set _seed "not run ($_nr[1])"; set _key BACKUP_ORIG_$_nr[2]; end
-            _log "$_key: $_from → $_orig (the next rewrite retries)"; test "$_from" = "$dst"; and set _orig_lost true # no older copy: dst holds the only original
+            _log "$_key: $_from → $_orig (the next rewrite retries)"
             test "$_from" = "$_bak"; and set _keep_bak true # the retry's source: rewriting that .ry.bak now would lose the oldest copy
         end
     end
@@ -2199,23 +2251,26 @@ function _awf_make_backup --argument-names dst use_sudo --description "_atomic_w
     else
         set -l _why failed; set -l _key BACKUP_FAIL
         set -l _nr (_run_norun); and begin; set _why "not run ($_nr[1])"; set _key BACKUP_$_nr[2]; end
-        set -g _RY_FILE_WARNED true; _warn_loud "  $dst: backup to $_bak $_why — proceeding (atomic write still protects the original on write failure)"; _log "$_key: $dst → $_bak" # loud: install pins QUIET
-        test "$_key" != BACKUP_LAPSE; and test "$_orig_lost" = true; and _warn_loud_cont "  $dst: its .ry.orig $_seed too — $_if""once this rewrite lands, no copy of the original remains, and a later rewrite's .ry.orig holds ry-install's own content" # a lapse fails the move as well
+        set -l _old (_awf_older_copy "$dst" $use_sudo); or begin # dst is the only copy of its content: keep it
+            _err_loud "  $dst: not rewritten — backup to $_bak $_why, and no older copy is confirmed"; _log "$_key: $dst → $_bak" # loud: install pins QUIET
+            _err_loud_cont "  Clear the cause first, or save the file yourself: sudo cp -p -- "(string join ' ' -- (string escape -- "$dst" "$_bak"))" — then run the same command again"; _log "BACKUP_HELD: $dst (no recovery copy made or confirmed; the file stays as it is)"; return 1
+        end
+        set -g _RY_FILE_WARNED true; _warn_loud "  $dst: backup to $_bak $_why — proceeding, as an earlier copy or marker stands: $_old"; _log "$_key: $dst → $_bak (stands: $_old)" # loud: install pins QUIET
     end
     return 0
 end
 function _awf_postwrite_verify_restore --argument-names dst use_sudo --description "_atomic_write_file sub: Re-read installed bytes vs expected; restore .ry.bak on mismatch"
     set -l _bak (_ry_bak_path "$dst"); set -l _expected (_ry_content_bytes "$dst" | string collect --no-trim-newlines --allow-empty); set -l _gen_ps $pipestatus
-    if test "$_gen_ps[1]" -ne 0; _warn "  $dst: post-write verify skipped (content generator re-run rc=$_gen_ps[1])"; _log "POSTWRITE_VERIFY_SKIP: dst=$dst reason=gen_rerun rc=$_gen_ps[1]"; return 0; end
+    if test "$_gen_ps[1]" -ne 0; set -g _RY_FILE_WARNED true; _warn_loud "  $dst: post-write verify skipped (content generator re-run rc=$_gen_ps[1])"; _log "POSTWRITE_VERIFY_SKIP: dst=$dst reason=gen_rerun rc=$_gen_ps[1]"; return 0; end
     set -l _actual (_installed_bytes "$dst" | string collect --no-trim-newlines --allow-empty); set -l _ib_ps $pipestatus
-    if test "$_ib_ps[1]" -eq 2; _warn "  $dst: post-write verify skipped (sudo cache lapsed during the read-back)"; _log "POSTWRITE_VERIFY_SKIP: dst=$dst reason=read_lapse rc=2"; return 0; end # rc 1, unreadable with sudo valid: fails below
+    if test "$_ib_ps[1]" -eq 2; set -g _RY_FILE_WARNED true; _warn_loud "  $dst: post-write verify skipped (sudo cache lapsed during the read-back)"; _log "POSTWRITE_VERIFY_SKIP: dst=$dst reason=read_lapse rc=2"; return 0; end # rc 1, unreadable with sudo valid: fails below
     test "$_expected" = "$_actual"; and _installed_size_is "$dst" "$_expected"; and return 0 # size: fish strings stop at NUL
     if test "$_expected" = "$_actual"; and test "$use_sudo" = true; and not sudo -n true 2>/dev/null # text equal, size unprobed: no verdict
-        _warn "  $dst: post-write verify skipped (sudo cache lapsed during the size probe)"; _log "POSTWRITE_VERIFY_SKIP: dst=$dst reason=size_lapse"; return 0
+        set -g _RY_FILE_WARNED true; _warn_loud "  $dst: post-write verify skipped (sudo cache lapsed during the size probe)"; _log "POSTWRITE_VERIFY_SKIP: dst=$dst reason=size_lapse"; return 0
     end
     test "$MODE" = install; and begin; set -g _RY_BOOT_TAINTED true; _boot_refuse_mark; end # pending before any [FAIL]: each one forks
     set -l _why content; set -l _szk ""; set -l _fm "mismatch — installed bytes differ from expected"; test "$_ib_ps[1]" -eq 1; and set _why unreadable; and set _fm "failed — the installed file cannot be read back"
-    _fail "→ $dst (post-write verification $_fm)"
+    _fail "→ $dst (post-write verification $_fm)"; test "$MODE" = install-file; and _err_cont "  Do not reboot or upgrade the kernel until you have read $dst back as intended" # no banner follows: a full run ends in one
     if test "$_expected" = "$_actual" # text equal: bytes after a NUL
         set _why size; set -l _sz (_as $use_sudo stat -L -c '%s' -- "$dst" 2>/dev/null); test -n "$_sz"; and set _szk " expected_bytes="(printf '%s' "$_expected" | command wc -c | string trim --)" actual_bytes=$_sz"
     end
@@ -2294,7 +2349,7 @@ function _atomic_write_file --argument-names dst perms use_sudo --description "A
     if not _awf_render_to_tmp "$dst" "$tmpfile" $use_sudo; _rm_tmp "$tmpfile" $use_sudo; return 1; end
     if not _awf_symlink_check "$dst" "$tmpfile" $use_sudo; _rm_tmp "$tmpfile" $use_sudo; return 1; end
     if not _awf_content_prevalidate "$dst" "$tmpfile" $use_sudo; _rm_tmp "$tmpfile" $use_sudo; return 1; end
-    test "$_is_bt" = true; and _awf_make_backup "$dst" $use_sudo # back up after render+symlink-probe
+    if test "$_is_bt" = true; and not _awf_make_backup "$dst" $use_sudo; _rm_tmp "$tmpfile" $use_sudo; return 1; end # back up after render+symlink-probe; held: dst stays as it is
     set -l _owed_pre (_pending_apply_load); _pending_apply_save "$dst" # owed before the bytes land: a signal after the move keeps it
     _awf_finalize_mv "$dst" "$tmpfile" $use_sudo "$perms"; set -l _fin_rc $status
     if test "$_fin_rc" -ne 0; _rm_tmp "$tmpfile" $use_sudo; _awf_unmark_absent; contains -- "$dst" $_owed_pre $_RY_DEPLOY_CHANGED_DSTS; or _pending_apply_drop "$dst"; return $_fin_rc; end # never landed: owes nothing
@@ -2320,7 +2375,7 @@ function _ry_install_file --argument-names dst use_sudo --description "Install a
     set -l _new_bytes (_ry_content_bytes "$dst" | string collect --no-trim-newlines --allow-empty); set -l _gen_rc $pipestatus[1]
     if test "$_gen_rc" -eq 0
         set -l _cur_bytes (_installed_bytes "$dst" | string collect --no-trim-newlines --allow-empty); set -l _read_rc $pipestatus[1]
-        _is_symlink "$dst" $use_sudo; and set _read_rc -1; and _log "SYMLINK_DST: dst=$dst — replacing symlink with a regular file"
+        _is_symlink "$dst" $use_sudo; and set _read_rc -1; and _log "SYMLINK_DST: dst=$dst target="(_as $use_sudo readlink -- "$dst" 2>/dev/null | string collect --allow-empty)" — replacing symlink with a regular file" # the target stays; no other record says where the link led
         if test "$_read_rc" -eq 0; and test "$_new_bytes" = "$_cur_bytes"; and _installed_size_is "$dst" "$_new_bytes" # size: fish strings stop at NUL
             set -l _tag ""; set -q _RY_DEPLOY_TAG; and test -n "$_RY_DEPLOY_TAG"; and set _tag " [$_RY_DEPLOY_TAG]"
             set -g _RY_DEPLOY_IDEMPOTENT_COUNT (math $_RY_DEPLOY_IDEMPOTENT_COUNT + 1); _ry_mode_repair "$dst" "$use_sudo" "$perms"
@@ -2333,33 +2388,43 @@ function _ry_install_file --argument-names dst use_sudo --description "Install a
 end
 
 # ── MISC HELPERS: WI-FI ROUTE + UNITS AT BOOT + USER BUS + USER UNITS ──
-function _is_wifi_active_route --description "True when a device of the default route is wireless, or has a virtual-link name prefix while any wireless interface is up"
-    command -q ip; or return 1
-    set -l _def_iface ""; set -l _devs '/^default/ {for(i=1;i<NF;i++) if($i=="dev") {print $(++i); f=1} if(f) exit}' # -o puts a multipath route's nexthops on its line: each names a device
-    for _af in -4 -6; set _def_iface (command ip -o $_af route show default 2>/dev/null | command awk $_devs); test -n "$_def_iface"; and break; end
-    if test -z "$_def_iface" # default route may live in a non-main table
-        for _af in -4 -6; set _def_iface (command ip -o $_af route show default table all 2>/dev/null | command awk $_devs); test -n "$_def_iface"; and break; end
+function _is_wifi_active_route --description "True when a default route or this SSH session runs, or may run, over Wi-Fi (rc 2: a path went unread)"
+    command -q ip; or return 2
+    set -l _ifs; set -l _unread false; set -l _afs -4; test -e /proc/net/if_inet6; and set -a _afs -6 # absent under ipv6.disable=1
+    for _af in $_afs # each family by itself: a wired IPv4 default must not hide a Wi-Fi one of IPv6
+        set -l _rt (command ip -o $_af route show default 2>/dev/null | string match -r -- '^default\b.*\sdev\s.*')
+        if not set -q _rt[1] # it may live in a non-main table; this listing holds the main one too, so its exit code is the verdict
+            set _rt (command ip -o $_af route show default table all 2>/dev/null | string match -r -- '^default\b.*\sdev\s.*'); test "$pipestatus[1]" -eq 0; or set _unread true
+        end
+        set -a _ifs (string match -arg -- '\sdev\s+(\S+)' "$_rt[1]") # -o puts a multipath route's nexthops on its line: each names a device
     end
-    test -z "$_def_iface"; and return 1
-    for _if in $_def_iface
-        test -d "/sys/class/net/$_if/wireless"; and return 0
-        switch "$_if"
-            case 'tun*' 'tap*' 'wg*' 'ppp*' 'gre*' 'sit*' 'ip6tnl*' 'ipip*' 'br*' 'macvlan*' 'macvtap*' 'vlan*' 'bond*' 'geneve*' 'vxlan*' 'nlmon*' # fish lacks [..] globs
-                for _phy in /sys/class/net/*/wireless
-                    test -d "$_phy"; or continue
-                    set -l _name (command basename -- (command dirname -- "$_phy")); set -l _state (command cat -- "/sys/class/net/$_name/operstate" 2>/dev/null | string trim --)
-                    test "$_state" = up; and return 0
-                end
+    set -l _ssh (string split -n -- ' ' "$SSH_CONNECTION") # the client's address and port, then this host's
+    if set -q _ssh[3] # the way back to the client, and the link that holds the session's own address: neither has to be the default route's
+        for _q in "route get $_ssh[1]" "address show to $_ssh[3]"
+            set -l _l (string match -rg -- '%(.+)$' "$_q"; or command ip -o (string split -- ' ' "$_q") 2>/dev/null | string match -rg -- '^(?:\d+:\s+|.*?\sdev\s+)(\S+)') # a link-local address names its link
+            set -q _l[1]; and set -a _ifs $_l[1]; or set _unread true
         end
     end
-    return 1
+    for _if in $_ifs
+        test -d "/sys/class/net/$_if/wireless"; and return 0
+        test "$_if" = lo; or test -e "/sys/class/net/$_if/device"; and continue # a tunnel's local end, or other hardware
+        for _phy in /sys/class/net/*/wireless # a virtual link (VPN, bridge, VLAN): any wireless interface that is up can carry it
+            set -l _state (command cat -- (string replace -r -- 'wireless$' operstate "$_phy") 2>/dev/null | string trim --); test "$_state" = up; and return 0
+        end
+    end
+    test "$_unread" = true; and return 2; return 1
 end
+function _nm_restart_held --description "Emit why a NetworkManager restart waits, then its log reason (rc 1: nothing holds it)"
+    _is_wifi_active_route; set -l _rc $status; test "$_rc" -eq 1; and return 1
+    if test "$_rc" -eq 0; printf '%s\n' "Wi-Fi is, or may be under, the active route" wifi_active_route; else; printf '%s\n' "the active route could not be read, and it may run over Wi-Fi" route_unread; end; return 0
+end
+function _again --description "Words for a retry: after --install-file never the bare command, which is the full install"; test "$MODE" = install-file; and echo "re-run the same --install-file"; or echo re-run; end
 function _applies_at_boot --argument-names unit --description "Emit 'applies at next boot' for the config of an enabled unit, with an 'if' when systemctl gives no state or only a --runtime mask; for any other, say that it is not applied at boot and why (rc 1)"
     set -l _en; command -q systemctl; and set _en (command systemctl is-enabled -- "$unit" 2>/dev/null | string trim --)
     if test -z "$_en"; echo "applies at next boot if $unit is enabled"; return 0; end # a failed query is no verdict
     if test "$_en" = masked-runtime; echo "applies at next boot if $unit is enabled (masked until then: sudo systemctl unmask --runtime $unit)"; return 0; end # that mask lives in /run and hides the enable state
     if test "$_en" = enabled; echo "applies at next boot"; return 0; end
-    set -l _fi ""; test "$MODE" = install-file; and test "$_en" != masked; and contains -- "$unit" $EXPECTED_SERVICES; and set _fi "; the full install enables it" # a full run has already tried
+    set -l _fi ""; test "$MODE" = install-file; and test "$_en" = disabled; and contains -- "$unit" $EXPECTED_SERVICES; and set _fi "; by hand: sudo systemctl enable $unit" # a full run has already tried
     echo "is not applied at boot ($unit is $_en$_fi)"; return 1
 end
 function _has_user_bus_active --description "True when a user bus socket exists or the user systemd manager answers"
@@ -2394,7 +2459,7 @@ function _install_preflight --description "Run all preflight checks before insta
     if test -z "$_bp"; _phase_record "Preflight: ESP" FAIL "cannot resolve \$BOOT"; _err "Cannot resolve \$BOOT path — refusing to install"; _ip_bail_prep; return $EXIT_PREFLIGHT; end
     _esp_layout_ok "$_bp"; set -l _lo $status; if test "$_lo" -ne 0; set -l _c "$_RY_ESP_LAYOUT (need /boot)"; test "$_lo" -eq 2; and set _c "not checked (sudo cache lapsed)"; _phase_record "Preflight: ESP" FAIL "$_c"; _ip_bail_prep; return $EXIT_PREFLIGHT; end
     if not _sdboot_fallback_vfat_ok; _phase_record "Preflight: ESP" FAIL "fallback /boot not vfat (fstype=$_RY_SDBOOT_REFUSE_FS)"; _ip_bail_prep; return $EXIT_PREFLIGHT; end
-    _phase_record "Preflight: ESP" PASS "$_bp"
+    _phase_record "Preflight: ESP" PASS "$_bp"; set -g _RY_BOOT_CONFS (_boot_confs "$_bp") # before -Syu: a kernel's pacman hook deletes them too
     if test -f /var/lib/pacman/db.lck # a locked db fails -Syu anyway; stop before anything is deployed
         _phase_record "Preflight: pacman lock" FAIL "/var/lib/pacman/db.lck present"
         _db_locked_err; _ip_warn_unfinished $PKGS_ADD $EXPECTED_VULKAN_PKGS; _ip_bail_prep; return $EXIT_PREFLIGHT # now: reinstalling the kernel, as advised, completes a transaction, and no later run would name them
@@ -2444,11 +2509,8 @@ function _mr_chmod_chown_mv --argument-names _mki_tmp --description "_mkinitcpio
 end
 function _mkinitcpio_revert --argument-names backup_file --description "Restore /etc/mkinitcpio.conf from backup path (pacman -Syu rollback)"
     if test -z "$backup_file"; _err "  /etc/mkinitcpio.conf revert: empty backup_file path"; _log "MKINITCPIO_REVERT_FAIL: empty path"; return 1; end
-    sudo -n test -f "$backup_file" 2>/dev/null
-    if test $status -eq 1 # as _awf_make_backup: a killed probe leaves it to the copy
-        if not sudo -n true 2>/dev/null; _err "  /etc/mkinitcpio.conf revert not run ("(_sudo_why)") — the current file may reference uninstalled modules"; _log "MKINITCPIO_REVERT_LAPSE: probe"; return 1; end
-        _err "  /etc/mkinitcpio.conf revert failed at probe — backup file missing: $backup_file"; _log "MKINITCPIO_REVERT_FAIL: backup file missing $backup_file"
-        return 1
+    if sudo -n test ! -f "$backup_file" 2>/dev/null # as _awf_make_backup: only a test that ran says so; a refused or killed sudo leaves it to the copy
+        _err "  /etc/mkinitcpio.conf revert failed at probe — backup file missing: $backup_file"; _log "MKINITCPIO_REVERT_FAIL: backup file missing $backup_file"; return 1
     end
     if command -q cmp; and sudo -n cmp -s -- "$backup_file" /etc/mkinitcpio.conf 2>/dev/null; _log "MKINITCPIO_REVERT_NOOP: /etc/mkinitcpio.conf already matches $backup_file"; return 0; end # the seed never landed: no rewrite, no restored WARN
     set -l _mki_tmp (_mktemp_try true -p /etc .ry-install.$fish_pid.mki.XXXXXX) # tmpfile in dst parent: same-FS mv -T atomic
@@ -2464,9 +2526,7 @@ function _mkinitcpio_revert --argument-names backup_file --description "Restore 
 end
 function _ip_snapshot_mkinitcpio --description "_install_packages sub: Snapshot /etc/mkinitcpio.conf for rollback"
     set -g _RY_MKI_BACKUP_FILE ""; set -g _RY_MKI_HAD_ORIG false; set -g _RY_MKI_REVERTED false
-    sudo -n test -f /etc/mkinitcpio.conf 2>/dev/null
-    if test $status -eq 1 # as _awf_make_backup: a killed probe leaves it to the copy
-        sudo -n true 2>/dev/null; or begin; _warn_loud "  mkinitcpio.conf snapshot skipped: sudo cache lapsed (rollback will be unavailable: a failed -Syu keeps the new file)"; _log "MKINITCPIO_SNAPSHOT_LAPSE: probe"; return 0; end # loud: install pins QUIET
+    if sudo -n test ! -f /etc/mkinitcpio.conf 2>/dev/null # as _awf_make_backup: only a test that ran says so; a refused or killed sudo leaves it to the copy
         _log "MKINITCPIO_SNAPSHOT_SKIP: /etc/mkinitcpio.conf absent (no rollback copy; a failed -Syu keeps the seeded conf)"; return 0
     end
     set -g _RY_MKI_SNAP_TRY true # a signal from here may strand an untracked snapshot: swept
@@ -2502,7 +2562,7 @@ end
 
 # ── INSTALL PHASE 2: PACKAGES (CONFLICT HOLDS + SWAP + REPAIR + RESULT PREDICATES + SEED REVERT) ──
 function _ip_conflict_held --description "_ip_pacman_invoke and _ip_note_replaced sub: Members missing by name that conflict either way with installed packages"
-    set -l _have (_pac_read pacman -Qq 2>/dev/null) # names: pacman -Q NAME falls back to a provider
+    set -l _have (_pac_read pacman -Qq 2>/dev/null); or return # names: pacman -Q NAME falls back to a provider; unread, an installed member would pass for a missing one
     set -l _theirs (_pac_read pacman -Qi 2>/dev/null | string match -rg -- '^Conflicts With\s*:\s*(.*\S)' | string split -n -- ' ' | string replace -r -- '[<>=].*$' '' | string match -v -- None)
     for _p in $argv
         contains -- "$_p" $_have; and continue # by name: -Syu upgrades it in place
@@ -2707,7 +2767,8 @@ function _ip_pacman_invoke --description "_ip_run_and_verify sub: Run full pacma
     _info "System upgrade proceeding unattended — review archlinux.org/news and cachyos.org/blog post-install"
     set -g _RY_PKG_REINSTALLED; set -g _RY_PKG_UNWRITTEN (_ip_unwritten)
     if set -q _RY_PKG_UNWRITTEN[1]; _log "PKG_UNWRITTEN: $_RY_PKG_UNWRITTEN (installed without all their files, by pacman's log or database)"; _ip_reinstall; end # before -Syu, which finds the files of an empty entry in its way
-    set -l _have (_pac_read pacman -Qq 2>/dev/null); or set _have; set -g _RY_PKG_ALL (for _p in $argv; contains -- "$_p" $_have; or echo $_p; end) # targets: missing by name only, all if unread: naming an installed one overrides IgnorePkg and downgrades a newer local build
+    set -l _have (_pac_read pacman -Qq 2>/dev/null); or begin; _taint; _err "pacman -Qq failed — -Syu not run, as the installed packages are unknown"; set -ga _RY_PKG_FAIL_EV "-Syu not run (pacman -Qq failed)"; _ip_seed_revert; return 1; end # unread: every member would pass for a missing one
+    set -g _RY_PKG_ALL (for _p in $argv; contains -- "$_p" $_have; or echo $_p; end) # targets: missing by name only: naming an installed one overrides IgnorePkg and downgrades a newer local build
     set -g _RY_PKG_OWED; set -g _RY_PKG_DEP_HELD; set -g _RY_PKG_HELD (_ip_conflict_held $argv) # held: --noconfirm answers N to 'Remove X?', aborting all of -Syu
     set -q _RY_PKG_HELD[1]; and _log "PKG_CONFLICT_HELD: $_RY_PKG_HELD (an installed package conflicts; installed after -Syu)"
     set -l _q_pre (_pac_read pacman -Q 2>/dev/null | command sha256sum 2>/dev/null | string match -rg -- '^(\S+)'); test "$pipestatus[1]" -eq 0; or set _q_pre "" # name+version fingerprint; empty pre/post = fail-open true
@@ -2970,13 +3031,28 @@ function _far_ref_fail --argument-names op tmpfstab --description "_fstab_atomic
 function _far_no_verdict --argument-names tmpfstab limit rc --description "_fstab_atomic_replace sub: FAIL a findmnt --verify that timed out, was killed, or that sudo refused; rc 1 when it gave a verdict"
     if contains -- "$rc" 124 137; _rm_tmp "$tmpfstab" true; _fail "  /etc/fstab: findmnt --verify timed out or was killed (rc=$rc) — refusing to rewrite (fstab unchanged)"; _log "FSTAB_VERIFY_TIMEOUT: rc=$rc timeout=$limit"; return 0; end
     if test "$rc" -ne 0; and string match -q -- 'sudo: *' (_sudo_said $argv[4..])[1]; and not sudo -n true 2>/dev/null; _rm_tmp "$tmpfstab" true; _fail "  /etc/fstab: findmnt --verify not run (sudo cache lapsed) — refusing to rewrite (fstab unchanged)"; return 0; end
+    if test "$rc" -gt 1; _rm_tmp "$tmpfstab" true; _fail "  /etc/fstab: findmnt --verify ended without a verdict (rc=$rc) — refusing to rewrite (fstab unchanged)"; _log "FSTAB_VERIFY_ABORT: rc=$rc"; return 0; end # findmnt exits 0 or 1: a crash can leave part of its output
     return 1
+end
+function _far_verify_errs --description "_fstab_atomic_replace sub: Emit each findmnt --verify error with its target or line (rc 1: not as many as findmnt counted)"
+    set -l _t; set -l _n 0; set -l _c (string match -rg -- '^(\d+) parse errors?, (\d+) errors?, \d+ warnings?$' $argv)
+    for _l in $argv
+        if set -l _m (string match -rg -- '^\s*\[E\] (.*)$' "$_l")
+            printf '%s\n' "$_t: $_m"; set _n (math $_n + 1)
+        else if set -l _m (string match -rg -- ': (parse error at line \d+) -- ignored$' "$_l")
+            printf '%s\n' "$_m"; set _n (math $_n + 1)
+        else if string match -qr -- '^\S' "$_l"
+            set _t "$_l" # a target heads its own messages
+        end
+    end
+    set -q _c[2]; and test "$_n" -eq (math $_c[1] + $_c[2])
 end
 function _fstab_atomic_replace --description "Atomic /etc/fstab rewrite (mktemp + awk + verify + mv)"
     set -l tmpfstab (_mktemp_try true -p /etc .ry-install.$fish_pid.fstab.XXXXXX) # tmpfile in dst parent: same-FS mv -T atomic
     if test -z "$tmpfstab"; set -l _why "$_RY_SUDO_ERR"; _sudo_refused try; and set _why " (sudo cache lapsed)"; _fail "  /etc/fstab: mktemp failed$_why"; return 1; end # sudo refused it
     _track_tmpfile "$tmpfstab"
     if sudo -n test -L "$tmpfstab" 2>/dev/null; _rm_tmp "$tmpfstab" true; _fail "  /etc/fstab: temp file is a symlink — aborting"; return 1; end
+    set -l _was (command stat -c '%i %s %.Y' -- /etc/fstab 2>/dev/null) # before the read: the move must not undo an edit made after it
     if not _far_awk_rewrite "$tmpfstab"; _rm_tmp "$tmpfstab" true; return 1; end
     if not _sudo_try cp --attributes-only --preserve=mode -- /etc/fstab "$tmpfstab"; _far_ref_fail "cp --preserve=mode" "$tmpfstab"; return 1; end # GNU cp copies the mode bits with any POSIX ACL; chmod --reference copies the bits alone
     if not _sudo_try chown --reference=/etc/fstab -- "$tmpfstab"; _far_ref_fail "chown --reference" "$tmpfstab"; return 1; end
@@ -2984,11 +3060,11 @@ function _fstab_atomic_replace --description "Atomic /etc/fstab rewrite (mktemp 
         set -l _vt (_run_resolve_timeout); set -l _vto timeout --foreground --kill-after=10 $_vt # it stats every target; timeout(1) reads 0 as no limit
         set -l _verify_out (command $_vto sudo -n LC_ALL=C.UTF-8 findmnt --verify --tab-file "$tmpfstab" 2>&1); set -l _vrc $status; set -l _new_e # C.UTF-8: the parse-error match reads untranslated lines
         _far_no_verdict "$tmpfstab" $_vt $_vrc $_verify_out; and return 1
-        set -l _tmp_e (string match -r -- '^\s*\[E\].*' $_verify_out) (string match -rg -- '(parse error at line \d+) -- ignored$' $_verify_out) # an [E] or parse error the original carries is not ours
-        if test "$_vrc" -ne 0; and set -q _tmp_e[1]
+        set -l _tmp_e (_far_verify_errs $_verify_out); set -l _all $status # an [E] or parse error the original carries is not ours; nonzero: some of them may be missing here
+        if test "$_vrc" -ne 0; and test "$_all" -eq 0; and set -q _tmp_e[1]
             set -l _old_out (command $_vto sudo -n LC_ALL=C.UTF-8 findmnt --verify --tab-file /etc/fstab 2>&1); _far_no_verdict "$tmpfstab" $_vt $status $_old_out; and return 1
-            set -l _old_e (string match -r -- '^\s*\[E\].*|parse error at line \d+(?= -- ignored$)' $_old_out)
-            for _l in $_tmp_e; contains -- "$_l" $_old_e; or set -a _new_e "$_l"; end
+            set -l _old_e (_far_verify_errs $_old_out)
+            for _l in $_tmp_e; set -l _i (contains -i -- "$_l" $_old_e); and set --erase _old_e[$_i]; or set -a _new_e "$_l"; end # each error of the original excuses one: same target, same text
             set -q _new_e[1]; or begin; set _vrc 0; _log "FSTAB_VERIFY_PREEXISTING: "(string join -- ' | ' $_tmp_e); end
         end
         if test "$_vrc" -ne 0
@@ -3002,11 +3078,12 @@ function _fstab_atomic_replace --description "Atomic /etc/fstab rewrite (mktemp 
         _fail "  /etc/fstab: findmnt absent — refusing to rewrite (--verify gate is mandatory; findmnt is a hard dependency)"; _log "FSTAB_VERIFY_REFUSED: findmnt not found"
         _rm_tmp "$tmpfstab" true; return 1
     end
-    _awf_make_backup /etc/fstab true # fstab gate is findmnt --verify
+    if not _awf_make_backup /etc/fstab true; _rm_tmp "$tmpfstab" true; return 1; end # fstab gate is findmnt --verify; held: fstab stays as it is
     if not _run sudo -n sync -- "$tmpfstab" # the bytes on disk before the rename names them
         set -l _why ""; set -l _nr (_run_norun); and set _why " ($_nr[1])" # it never ran
         _rm_tmp "$tmpfstab" true; _fail "  /etc/fstab: flush before the atomic move failed$_why"; return 1
     end
+    if test "$_was" != (command stat -c '%i %s %.Y' -- /etc/fstab 2>/dev/null | string collect --allow-empty); _rm_tmp "$tmpfstab" true; _fail "  /etc/fstab: changed by another program during the rewrite — left as it is; run the same command again"; _log "FSTAB_CHANGED: /etc/fstab was edited between the read and the move"; return 1; end
     if not _run sudo -n mv -T -- "$tmpfstab" /etc/fstab
         set -l _why ""; set -l _nr (_run_norun); and set _why " ($_nr[1])" # it never ran
         _rm_tmp "$tmpfstab" true; _fail "  /etc/fstab: atomic move failed$_why"; return 1
@@ -3234,8 +3311,8 @@ function _csm_filter_units --description "_configure_services_mask sub: Pre-filt
     for _unit in $argv # per-unit avoids batched positional drift
         set -l _state (command systemctl is-enabled -- $_unit 2>/dev/null | string trim --)
         if test "$_state" = masked
-            set -l _act (command systemctl show --value --property=ActiveState -- $_unit 2>/dev/null); contains -- "$_act" active activating reloading refreshing; or begin; _log "MASK_ALREADY: $_unit"; continue; end # as ry-verify: a start job in flight runs too
-            _log "MASK_ACTIVE_RETRY: $_unit (masked but still running: mask --now stops it)"
+            set -l _act (command systemctl show --value --property=ActiveState -- $_unit 2>/dev/null); contains -- "$_act" active activating reloading refreshing ""; or begin; _log "MASK_ALREADY: $_unit"; continue; end # as ry-verify: a start job in flight runs too; no answer is not stopped
+            _log "MASK_ACTIVE_RETRY: $_unit (masked, ActiveState='$_act': mask --now stops what still runs)"
         end
         if test -z "$_state"; and test "$_RY_SYSTEMD_VER" -ge 253 2>/dev/null # 253+ answers not-found for a missing unit: empty is a failed query
             _log "MASK_PROBE_EMPTY: $_unit (is-enabled printed nothing; masking it anyway)"; printf '%s\n' "$_unit"; continue
@@ -3270,7 +3347,7 @@ function _csm_retry_individual --description "_configure_services_mask sub: Per-
 end
 function _nft_input_drop_live --description "True when live inet/filter/input chain has policy drop and its table is not dormant (rc 2: unprobed, sudo cache lapsed)"
     command -q nft; or return 1; sudo -n true 2>/dev/null; or return 2
-    set -l _in_chain (_as true env LC_ALL=C nft list chain inet filter input 2>/dev/null)
+    set -l _in_chain (_as true env LC_ALL=C nft list chain inet filter input 2>/dev/null); or set _in_chain # what a failed list printed proves nothing
     if string match -qr -- '^\s*type filter hook input\b.*\spolicy drop;' $_in_chain # hook line only: a rule comment naming "policy drop" must not pass
         set -l _table (_as true env LC_ALL=C nft -t list table inet filter 2>/dev/null); and not string match -qr -- '^\s*flags .*\bdormant\b' $_table; and return 0 # a dormant table filters nothing, and only its own listing shows the flag
     end
@@ -3309,6 +3386,7 @@ function _csm_prepare_ufw_masking --argument-names nft_live --description "_conf
         set -l _ufs (command systemctl is-enabled -- ufw.service 2>/dev/null | string trim --); set -l _off
         if test "$_ufs" = masked; set _off "ufw.service is masked"
         else if not command -q ufw; set _off "ufw is not installed"
+        else if test -z "$_ufs"; set _off "ufw.service gives no enable state"
         else if not begin; test "$_ufs" = enabled; and command cat -- /etc/ufw/ufw.conf 2>/dev/null | string match -qir -- '^ENABLED="?yes\b'; end; set _off "ufw does not load at boot"; end
         if test -n "$_off"
             _warn_loud_cont "SECURITY: host firewall live until reboot only — $_off and nftables.service is not confirmed enabled; by hand: $_fix" # loud; nftables-first counted it
@@ -3410,15 +3488,16 @@ function _cse_collect_units --description "_configure_services_enable sub: Colle
     end
     test (count $_enable) -gt 0; and printf '%s\n' $_enable
 end
+function _cse_left_off --argument-names unit --description "_cse_batch_enable sub: True, and counted, when an enable that exited 0 left the unit off"
+    set -l _es (command systemctl is-enabled -- $unit 2>/dev/null | string trim --); test "$_es" = enabled; and return 1
+    if test -z "$_es"; _log "ENABLE_PROBE_EMPTY: unit=$unit (is-enabled printed nothing after the enable)"; return 1; end # no answer: ry-verify looks again after the reboot
+    _err "Not enabled: $unit (is-enabled=$_es)"; _log "ENABLE_FAIL: unit=$unit is-enabled=$_es"; set -g INSTALL_HAD_ERRORS true; set -ga _RY_ENABLE_FAILS $unit; return 0
+end
 function _cse_batch_enable --description "_configure_services_enable sub: Batch enable system units (rc 2: never ran, _RY_ENABLE_NORUN says why)"
     set -g _RY_ENABLE_START_FAILS; set -g _RY_ENABLE_FAILS # the enable row names them: start fails WARN, enable fails FAIL
     test (count $argv) -eq 0; and return 0
     if _run sudo -n systemctl enable --now -- $argv # exit 0 also for a unit with no [Install] section, which no boot starts
-        set -l _ret 0
-        for _unit in $argv
-            set -l _es (command systemctl is-enabled -- $_unit 2>/dev/null | string trim --); contains -- "$_es" alias enabled-runtime generated indirect linked linked-runtime static transient; or continue # no answer: ry-verify looks again after the reboot
-            _err "Not enabled: $_unit (is-enabled=$_es)"; _log "ENABLE_FAIL: unit=$_unit is-enabled=$_es"; set -g INSTALL_HAD_ERRORS true; set -ga _RY_ENABLE_FAILS $_unit; set _ret 1
-        end
+        set -l _ret 0; for _unit in $argv; _cse_left_off $_unit; and set _ret 1; end
         return $_ret
     end
     if set -g _RY_ENABLE_NORUN (_run_norun) # the batch never ran: no unit to single out
@@ -3429,7 +3508,7 @@ function _cse_batch_enable --description "_configure_services_enable sub: Batch 
     _log "ENABLE_BATCH_FAIL: $argv"; set -l _ret 0
     for _unit in $argv
         if _run sudo -n systemctl enable --now -- $_unit
-            _ok "Enabled: $_unit"
+            if _cse_left_off $_unit; set _ret 1; else; _ok "Enabled: $_unit"; end # as in the batch: exit 0 is no proof
         else
             set -l _enabled_state (command systemctl is-enabled -- $_unit 2>/dev/null | string trim --); test -n "$_enabled_state"; or set _enabled_state unknown
             if set -l _nr (_run_norun) # the enable never ran: no start failure
@@ -3452,13 +3531,15 @@ function _cse_start_preset --argument-names batch_rc --description "_configure_s
         contains -- "$_u" $EXPECTED_SERVICES; or continue; contains -- "$_u" $argv[2..]; and continue # argv[2..]: the batch's units, reported there
         set -l _st (command systemctl is-enabled -- "$_u" 2>/dev/null | string trim --); test "$_st" = enabled; or continue # the already-enabled branch skipped only these
         set -l _act (command systemctl show --value --property=ActiveState -- "$_u" 2>/dev/null); contains -- "$_act" active activating reloading refreshing; and continue; test -n "$_act"; or set _act unknown
-        if test "$batch_rc" != 2; and _run sudo -n systemctl start -- "$_u" # start only: it is enabled already
+        set -l _h; test "$_u" = NetworkManager.service; and set _h (_nm_restart_held) # stopped, with a route all the same: another manager holds the link, and a start would take it over
+        if test "$batch_rc" != 2; and not set -q _h[1]; and _run sudo -n systemctl start -- "$_u" # start only: it is enabled already
             _ok "Started: $_u (already enabled; was $_act)"; _log "PRESET_START_OK: unit=$_u was=$_act"
         else
             set -l _why "failed to start"; set -l _hint "will activate at next boot if config is fixed"; set -l _key PRESET_START_FAIL
             set -l _nr (_run_norun); test "$batch_rc" = 2; and set _nr $_RY_ENABLE_NORUN
             set -q _nr[1]; and begin; set _why "not started ($_nr[1])"; set _hint "starts at next boot"; set _key PRESET_START_$_nr[2]; end # it, or the batch (rc 2), never ran
             set -q _RY_RUN_TIMED_OUT[1]; and begin; set _why "not started within $_RY_RUN_TIMED_OUT s"; set _hint "systemd goes on with it"; set _key PRESET_START_TIMEOUT; end
+            set -q _h[1]; and begin; set _why "not started ($_h[1])"; set _hint "starts at next boot"; set _key PRESET_START_DEFERRED; end # last: no _run of this unit to ask about
             _warn_loud "Enabled but $_why: $_u ($_hint)" # loud: install pins QUIET
             test "$_key" = PRESET_START_FAIL; and _warn_loud_cont "  Diagnose: systemctl status $_u; journalctl -u $_u -b"; _log "$_key: unit=$_u was=$_act"; set -ga _RY_ENABLE_START_FAILS "$_u"
         end
@@ -3520,10 +3601,10 @@ end
 # ── BOOT PATH RESOLUTION (ESP + $BOOT VIA BOOTCTL / FINDMNT) + VFAT FALLBACK GUARD + LAYOUT GATE ──
 function _bootctl_dir --argument-names flag logtag fallnote --description "Probe bootctl path (user then sudo); empty on failure"
     command -q bootctl; or return 0
-    set -l _p (command env -u SYSTEMD_ESP_PATH -u SYSTEMD_XBOOTLDR_PATH -u SYSTEMD_RELAX_ESP_CHECKS -u SYSTEMD_RELAX_XBOOTLDR_CHECKS bootctl $flag 2>/dev/null | string trim -- | string trim -r -c / --) # root's view: sudo's env_reset and sdboot-manage's pacman hooks never see these
+    set -l _p (command env -u SYSTEMD_ESP_PATH -u SYSTEMD_XBOOTLDR_PATH -u SYSTEMD_RELAX_ESP_CHECKS -u SYSTEMD_RELAX_XBOOTLDR_CHECKS bootctl $flag 2>/dev/null | string trim -- | string trim -r -c / --); test "$pipestatus[1]" -eq 0; or set _p # root's view: sudo's env_reset and sdboot-manage's pacman hooks never see these; a path printed on the way to an error is no answer
     if test -z "$_p"
         set _p (sudo -n bootctl $flag 2>/dev/null | string trim -- | string trim -r -c / --); set -l _bc_ps $pipestatus
-        test "$_bc_ps[1]" -ne 0; and _log "$logtag: bootctl $flag rc=$_bc_ps[1] (sudo lapse or bootctl error); $fallnote"
+        test "$_bc_ps[1]" -ne 0; and set _p; and _log "$logtag: bootctl $flag rc=$_bc_ps[1] (sudo lapse or bootctl error); $fallnote"
     end
     printf '%s' "$_p"
 end
@@ -3565,14 +3646,14 @@ function _sdboot_fallback_vfat_ok --description "Refuse sdboot when ESP fell bac
     test -n "$_boot_fs"; or set _boot_fs none # not a mount point: findmnt prints nothing
     set -g _RY_SDBOOT_REFUSE_FS "$_boot_fs"; set -g _RY_BOOT_REFUSED true # gate refusal: the banner must not prescribe the gen by hand
     _err "ESP autodetect fell back to /boot, which is not vfat (fstype=$_boot_fs) — refusing to continue"
-    _err_cont "  No vfat ESP found (bootctl failed; /boot fstype=$_boot_fs) — mount the ESP, then re-run"
+    _err_cont "  No vfat ESP found (bootctl failed; /boot fstype=$_boot_fs) — mount the ESP, then "(_again)
     _log "SDBOOT_APPLY_REFUSED: esp_fallback=true boot_fstype=$_boot_fs"; return 1
 end
 function _esp_layout_ok --argument-names bp --description "_install_preflight and _ry_do_install_file sub: ESP mounted at /boot or /boot linked to it, \$BOOT on it (no XBOOTLDR)"
     set -l _esp (_resolve_esp); set -l _rb; command -q realpath; and set _rb (command realpath -- /boot 2>/dev/null); test -n "$_rb"; or set _rb /boot # /boot linked to the ESP: loader.conf still lands there
     set -l _xb false; test "$_RY_BOOT_VIA" = bootctl; and test "$_RY_ESP_VIA" != bootctl; and set _xb true # bootctl -x found $BOOT, -p no ESP
     if test "$_xb" = true; and not sudo -n true 2>/dev/null # -p may have failed for the lapse alone
-        _err "Cannot resolve the ESP (sudo cache lapsed) — re-run"; _log "ESP_LAYOUT_LAPSE: boot=$bp"; return 2 # 2: sudo lapse
+        _err "Cannot resolve the ESP (sudo cache lapsed) — "(_again); _log "ESP_LAYOUT_LAPSE: boot=$bp"; return 2 # 2: sudo lapse
     end
     test "$_xb" = false; and test "$bp" = "$_esp"; and test "$_esp" = "$_rb"; and return 0
     set -g _RY_ESP_LAYOUT "ESP=$_esp, \$BOOT=$bp"; test "$_xb" = true; and set -g _RY_ESP_LAYOUT "XBOOTLDR \$BOOT=$bp, no ESP found"; and test "$_RY_ESP_VIA" = findmnt; and test "$_esp" != "$bp"; and set -g _RY_ESP_LAYOUT "XBOOTLDR \$BOOT=$bp, ESP=$_esp" # findmnt's vfat: one bootctl -p rejected or never searched
@@ -3587,6 +3668,9 @@ function _enum_boot_entries --argument-names boot --description "Enumerate \$boo
     if test "$_ps[1]" -ne 0; set -g _RY_BOOT_ENUM_OK false; set -g _RY_BOOT_COUNT 0; _log "BOOT_ENUM_FAIL: boot=$boot pipestatus=$_ps (sudo lapse or read error)"; return 0; end
     set -g _RY_BOOT_COUNT (count $_basenames)
 end
+function _boot_confs --argument-names boot --description "_install_preflight, _ry_do_install_file, and _irb_verify_entries sub: The *.conf files that sdboot-manage gen deletes, those in subdirectories included (rc 1: unread)"
+    sudo -n find -H "$boot/loader/entries" -type f -name '*.conf' ! -name cachyos-eac.conf -printf '%P\0' 2>/dev/null | string split0; test $pipestatus[1] -eq 0 # _eac_hint has the step for that one
+end
 function _pbs_check_boot_files --argument-names boot glob label --description "_boot_sanity sub: Enumerate \$glob in \$boot root"
     set -l errors 0; set -l files (sudo -n find -H "$boot" -maxdepth 1 -name "$glob" -type f -print0 2>/dev/null | string split0); set -l _ps $pipestatus
     test (count $files) -gt 1; and set files (path sort -- $files)
@@ -3597,10 +3681,10 @@ function _pbs_check_boot_files --argument-names boot glob label --description "_
         set -g _RY_BOOT_CRIT_PENDING true; _err "No $label found in $boot/"; set errors (math $errors + 1)
     else
         for f in $files
-            sudo -n test -s "$f" 2>/dev/null; and continue
+            sudo -n grep -qas '[[:graph:]]' -- "$f" 2>/dev/null; and continue # empty, or NUL bytes alone, as a power cut on vfat can leave it
             set -g _RY_BOOT_CRIT_PENDING true; set errors (math $errors + 1)
             sudo -n true 2>/dev/null; or begin; set -g _RY_BOOT_LAPSE_NAMED true; _err "Cannot probe $label images in $boot/ (sudo cache lapsed)"; break; end # one lapse, one ERR
-            _err "Zero-byte $label image: $f"
+            set -l _zk Zero-byte; sudo -n test -s "$f" 2>/dev/null; and set _zk NUL-filled; _err "$_zk $label image: $f"
         end
     end
     echo $errors
@@ -3622,7 +3706,7 @@ function _pbs_entry_path_ok --argument-names boot conf path --description "_pbs_
     if test -z "$canon"; sudo -n true 2>/dev/null; or return 3; set -g _RY_BOOT_CRIT_PENDING true; _msg_nocount WARN "  Boot entry path could not be canonicalized: $conf ($path)"; return 1; end
     set -l _boot_re (string escape --style=regex -- "$boot")
     if not string match -qr -- "^"$_boot_re"(/|\$)" "$canon"; set -g _RY_BOOT_CRIT_PENDING true; _msg_nocount WARN "  Boot entry escapes \$BOOT boundary: $conf → $canon"; return 1; end
-    sudo -n test -f "$canon" 2>/dev/null; and sudo -n test -s "$canon" 2>/dev/null; and return 0 # a directory passes -s alone
+    sudo -n test -f "$canon" 2>/dev/null; and sudo -n grep -qas '[[:graph:]]' -- "$canon" 2>/dev/null; and return 0 # one of NUL bytes alone is as lost as an empty one
     sudo -n true 2>/dev/null; or return 3; return 1 # 3: sudo lapsed, the caller names it once
 end
 function _pbs_entry_read --argument-names e --description "_pbs_entry_valid and _boot_leftovers sub: An entry as systemd-boot parses it: one line per linux, initrd, and options key, then its type"
@@ -3646,6 +3730,8 @@ function _pbs_entry_valid --argument-names boot conf --description "_pbs_check_e
     if set -q _why[1]; set -g _RY_BOOT_CRIT_PENDING true; _msg_nocount WARN "  $conf: $_why"; return 1; end
     test "$_ls[-1]" = linux; or return 2 # an efi, efi-next-boot, or uki entry, or one for another architecture: no kernel to probe
     set -l _kl (string replace -rf -- '^linux ' '' $_ls)[-1]; set -ga _RY_BOOT_ENTRY_KERNELS (path basename -- "$_kl") # systemd-boot keeps the last linux line
+    set -l _opts (string replace -rf -- '^options ' '' $_ls | string join -- ' '); set -l _rt (string match -ar -- '(?<!\S)root=\S*' "$_opts")[-1] # the last one counts; no root=, or another form of it, can still find the root
+    test -n "$_ROOT_UUID"; and string match -q -- 'root=UUID=*' "$_rt"; and test "$_rt" != "root=UUID=$_ROOT_UUID"; or set -ga _RY_BOOT_ENTRY_ROOTED (path basename -- "$_kl")
     _pbs_entry_path_ok "$boot" "$conf" "$_kl"; set -l _po $status; test "$_po" -eq 3; and return 3
     test "$_po" -eq 0; or begin; set -g _RY_BOOT_CRIT_PENDING true; _msg_nocount WARN "  $conf: kernel path rejected, or not a non-empty file: $_kl"; return 1; end
     set -l _irs (string replace -rf -- '^initrd ' '' $_ls); set -q _irs[1]; or begin; set -g _RY_BOOT_CRIT_PENDING true; _msg_nocount WARN "  $conf: no initrd line (the kernel would boot without an initramfs)"; return 1; end
@@ -3684,12 +3770,14 @@ function _pbs_check_kernels --argument-names boot --description "_boot_sanity an
     set -l errors 0; set -l _ko (_kernel_hooks_owed); set -l _krc $status
     for _kn in $_RY_KERNELS
         set -l _pf "/etc/mkinitcpio.d/$_kn.preset"; set -l _su false; test -r "$_pf"; or test -x /etc/mkinitcpio.d -a ! -e "$_pf"; or set _su true # one this user cannot read or see: read it as root
-        _as $_su test -f "$_pf" 2>/dev/null; and _as $_su grep -qE '^[[:space:]]*[[:alnum:]_]+_(uki|efi_image)=' -- "$_pf" 2>/dev/null; and continue # systemd-boot lists a UKI without an entry file; *_efi_image= is the deprecated name of *_uki=
+        _as $_su test -f "$_pf" 2>/dev/null; and _as $_su grep -qE '^[[:space:]]*[[:alnum:]_]+_(uki|efi_image)=["\']?[^"\'[:space:]#]' -- "$_pf" 2>/dev/null; and continue # systemd-boot lists a UKI without an entry file; *_efi_image= is the deprecated name of *_uki=
         test "$_su" = true; and not sudo -n true 2>/dev/null; and set _krc 2; and continue # a lapse is no verdict
         if contains -- "$_kn" $_ko
             set -g _RY_BOOT_CRIT_PENDING true; _err "Installed kernel $_kn: no modules.dep.bin, no mkinitcpio preset that builds an image, or no current image in $boot/ (its pacman hooks did not finish)"; set errors (math $errors + 1)
         else if set -q _RY_BOOT_ENTRY_KERNELS[1]; and test "$_kn" != linux-cachyos-eac; and not contains -- "vmlinuz-$_kn" $_RY_BOOT_ENTRY_KERNELS # no linux entry at all: _pbs_check_entries named it; sdboot-manage writes none for linux-cachyos-eac
             set -g _RY_BOOT_CRIT_PENDING true; _err "Installed kernel $_kn: no entry in $boot/loader/entries/ has a linux line naming vmlinuz-$_kn"; set errors (math $errors + 1)
+        else if set -q _RY_BOOT_ENTRY_KERNELS[1]; and test "$_kn" != linux-cachyos-eac; and not contains -- "vmlinuz-$_kn" $_RY_BOOT_ENTRY_ROOTED # an entry of the user's own may name another root, but not every one of this kernel
+            set -g _RY_BOOT_CRIT_PENDING true; _err "Installed kernel $_kn: every entry in $boot/loader/entries/ names another root than the mounted one (root=UUID=$_ROOT_UUID) — check root= in /etc/kernel/cmdline and in LINUX_OPTIONS of /etc/sdboot-manage.conf and its drop-ins"; set errors (math $errors + 1)
         end
     end
     if test "$_krc" -eq 2; set -g _RY_BOOT_CRIT_PENDING true; set -g _RY_BOOT_LAPSE_NAMED true; _err "Cannot compare the kernel images in $boot/ with their packages (sudo cache lapsed)"; set errors (math $errors + 1); end
@@ -3703,17 +3791,18 @@ end
 function _db_stamp --description "_mki_lock_refused and _boot_sanity sub: Time of the last change to pacman's local database, which a transaction changes before its post-transaction hooks run"; command stat -c '%.Y' -- /var/lib/pacman/local 2>/dev/null; end
 function _mki_lock_refused --description "_install_rebuild_boot and _pb_rebuild_cascade sub: True, with an ERR, when a package manager is at work and this run's mkinitcpio -P must not start: two builds of an image at once can leave it corrupt, whatever its size"
     set -g _RY_DB_STAMP (_db_stamp) # before the look at the lock: a transaction that takes it later changes this
+    set -q _RY_DB_STAMP[1]; or _log "DB_STAMP_UNREAD: /var/lib/pacman/local — a package manager at work beside this rebuild would go unseen"
     _db_lck_held; and sudo -n true 2>/dev/null; or return 1 # a lapse: sudo refuses the mkinitcpio -P next, and that is named
-    _err "Refusing to rebuild the initramfs — a package manager holds /var/lib/pacman/db.lck, and its hooks can build the same images"; _err_cont "  Let it finish, then re-run (idempotent)"; return 0
+    _err "Refusing to rebuild the initramfs — a package manager holds /var/lib/pacman/db.lck, and its hooks can build the same images"; _err_cont "  Let it finish, then "(_again)" (idempotent)"; return 0
 end
 function _boot_sanity --description "Verify boot artifacts are viable after rebuild"
     set -l _boot (_resolve_boot_path)
     test -n "$_boot"; or begin; set -g _RY_BOOT_CRIT_PENDING true; _err "BUG: boot sanity reached with \$BOOT unresolved — the ESP gates refuse that"; return 1; end
     if set -q _RY_DB_STAMP[1]; and test "$_RY_DB_STAMP" != (_db_stamp | string collect --allow-empty) # set where this run built images: a package manager was at work beside it
-        set -g _RY_BOOT_CRIT_PENDING true; _err "Boot sanity: another package manager ran during the rebuild, and its hooks can build the same images — re-run once it has finished"; return 1
+        set -g _RY_BOOT_CRIT_PENDING true; _err "Boot sanity: another package manager ran during the rebuild, and its hooks can build the same images — "(_again)" once it has finished"; return 1
     end
     set -l _f0 $VERIFY_FAIL # each failed probe counts its own line
-    set -g _RY_BOOT_LAPSE_NAMED false; set -g _RY_BOOT_ENTRY_KERNELS; set -l _k (_pbs_check_boot_files "$_boot" 'vmlinuz-*' kernel); set -l _i 0; set -l _e 0; set -l _n 0; set -l _l 0 # one lapse, one ERR
+    set -g _RY_BOOT_LAPSE_NAMED false; set -g _RY_BOOT_ENTRY_KERNELS; set -g _RY_BOOT_ENTRY_ROOTED; set -l _k (_pbs_check_boot_files "$_boot" 'vmlinuz-*' kernel); set -l _i 0; set -l _e 0; set -l _n 0; set -l _l 0 # one lapse, one ERR
     if sudo -n true 2>/dev/null; set _i (_pbs_check_boot_files "$_boot" 'initramfs-*.img' initramfs); else; set _l 1; end
     if test "$_l" -eq 0; and sudo -n true 2>/dev/null; set _e (_pbs_check_entries "$_boot"); else; set _l 1; end
     if test "$_l" -eq 0; and sudo -n true 2>/dev/null; set _n (_pbs_check_kernels "$_boot"); else; set _l 1; end
@@ -3729,7 +3818,15 @@ function _boot_sanity --description "Verify boot artifacts are viable after rebu
     end
     set --erase -g _RY_BOOT_CRIT_PENDING # passed: every earlier mark is void (the entries count's, and the hooks a cut-short pacman or a failed hook owed until this rebuild)
     _ok "Boot sanity: boot loader and vmlinuz present, initramfs non-zero, entries valid, installed kernels complete"
-    test "$MODE" = install-file; and _eac_hint; return 0 # a full run: with its other manual steps
+    test "$MODE" = install-file; and begin; _eac_hint; _lost_hint; end; return 0 # a full run: with its other manual steps
+end
+function _lost_hint --description "_boot_sanity and _rdi_summary sub: Manual step for the boot entries that the rebuild deleted and did not write again"
+    set -q _RY_BOOT_CONFS_LOST[1]; and _rdi_hint "Manual step: restore any of these boot entries you still need from your own copy — sdboot-manage deleted them and wrote none in their place: $_RY_BOOT_CONFS_LOST"
+end
+function _ssh_hint --description "_rdi_summary and _post_nft sub: Manual step for a run over SSH whose port the ruleset does not accept"
+    set -l _port (string split -n -- ' ' "$SSH_CONNECTION")[4]; string match -qr -- '^\d+\z' "$_port"; or return 0
+    _content__etc_nftables.conf | string replace -r -- '#.*$' '' | string match -qr -- "\bdport\b.*\b(ssh|$_port)\b.*\baccept\b"; and return 0
+    _rdi_hint "Manual step: this run came in over SSH, and /etc/nftables.conf has no accept rule for port $_port — keep this session open until a second one gets in, or have a console at hand for the reboot (README: SSH connections time out)"
 end
 function _eac_hint --description "_boot_sanity and _rdi_summary sub: Manual step for the boot entry of linux-cachyos-eac"
     contains -- linux-cachyos-eac $_RY_KERNELS; and not contains -- vmlinuz-linux-cachyos-eac $_RY_BOOT_ENTRY_KERNELS; and _rdi_hint "Manual step: sudo eac-setup (after the reboot) — sdboot-manage deletes the boot entry of linux-cachyos-eac and writes none"
@@ -3773,6 +3870,8 @@ function _irb_verify_entries --argument-names boot --description "_install_rebui
         set -g _RY_BOOT_CRIT_PENDING true; set -l _why "missing or read error"; sudo -n true 2>/dev/null; or set _why "sudo cache lapsed"; _msg_nocount WARN "Boot entries: cannot enumerate $boot/loader/entries ($_why)" # the sanity check after fails and counts it
     else
         set -l entry_count $_RY_BOOT_COUNT
+        set -g _RY_BOOT_CONFS_LOST; set -l _now (_boot_confs "$boot"); and for _c in $_RY_BOOT_CONFS; contains -- "$_c" $_now; or set -ga _RY_BOOT_CONFS_LOST "$_c"; end
+        set -q _RY_BOOT_CONFS_LOST[1]; and _log "BOOT_ENTRIES_LOST: $_RY_BOOT_CONFS_LOST"
         if test "$entry_count" -gt 0
             _ok "Boot entries: $entry_count found in $boot/loader/entries/"
         else
@@ -3788,7 +3887,7 @@ function _check_boot_taint_gate --description "_irb_taint_gate and _post_boot_ap
     if test "$_RY_BOOT_TAINTED" = true
         _boot_refuse_mark; _err_cont "Refusing to rebuild the initramfs — an earlier phase of THIS run tainted package or boot-critical config state" # that phase counted it
         _err_cont "  (mkinitcpio.conf, kernel cmdline, loader, sdboot-manage, or pacman -Syu/package-verify failed)"
-        _err_cont "  Resolve the cause manually, then re-run (idempotent)"; return 2
+        _err_cont "  Resolve the cause manually, then "(_again)" (idempotent)"; return 2
     end
     return 0
 end
@@ -3894,7 +3993,7 @@ function _pending_apply_drop --argument-names dst --description "Strike an entry
 end
 
 # ── INSTALL PHASE 6: FINALIZE (NM + WIREPLUMBER RESTARTS + ORCHESTRATOR) ──
-function _if_nm_restart --description "_install_finalize sub: Restart NetworkManager so the deployed wifi.backend/powersave drop-in applies"
+function _if_nm_restart --description "_install_finalize sub: Restart NetworkManager so the deployed wifi.backend/powersave drop-in applies (rc 1: still owed)"
     if test "$_RY_PROFILE_USES_WIFI_BACKEND" = false; _info "NetworkManager not managed — skipping the restart"; _phase_record "Finalize: NetworkManager restart" SKIP "NetworkManager backend not active"; return 0; end
     if not contains -- /etc/NetworkManager/conf.d/99-cachyos-nm.conf $argv # unchanged bytes, none owed: no reconnect blip on idempotent re-runs
         _log "NM_RESTART_SKIP_UNCHANGED: drop-in not changed this run, no restart owed"
@@ -3904,27 +4003,27 @@ function _if_nm_restart --description "_install_finalize sub: Restart NetworkMan
         _warn "NetworkManager config deployed but NetworkManager not installed — restart skipped; install networkmanager, then a re-run enables NetworkManager.service, which reads the drop-in"
         _log "NM_RESTART_SKIP_NO_NM: context=finalize"; _phase_record "Finalize: NetworkManager restart" WARN "NetworkManager not installed"; return 0
     end
-    if _is_wifi_active_route
-        set -l _r DEFER; set -l _cell "over Wi-Fi — applies next boot"; set -l _ab (_applies_at_boot NetworkManager.service); or begin; set _r WARN; set _cell "deferred over Wi-Fi — unit not enabled"; end # no DEFER: that result means applies at next boot
-        _warn "NetworkManager restart deferred — Wi-Fi is, or may be under, the active route; drop-in $_ab"
-        _info "  Or, after switching to ethernet: sudo systemctl restart NetworkManager"; _log "NM_RESTART_DEFERRED: reason=wifi_active_route context=finalize"
-        set -g _RY_NM_RESTART_DEFERRED true # the restart stays owed: _install_finalize re-files it
-        _phase_record "Finalize: NetworkManager restart" $_r "$_cell"; return 0
+    if set -l _h (_nm_restart_held)
+        set -l _how "over Wi-Fi"; set -l _or "after switching to ethernet"; test "$_h[2]" = route_unread; and begin; set _how "with the route unread"; set _or "at this machine's own console"; end
+        set -l _r DEFER; set -l _cell "$_how — applies next boot"; set -l _ab (_applies_at_boot NetworkManager.service); or begin; set _r WARN; set _cell "deferred $_how — unit not enabled"; end # no DEFER: that result means applies at next boot
+        _warn "NetworkManager restart deferred — $_h[1]; drop-in $_ab"
+        _info "  Or, $_or: sudo systemctl restart NetworkManager"; _log "NM_RESTART_DEFERRED: reason=$_h[2] context=finalize"
+        _phase_record "Finalize: NetworkManager restart" $_r "$_cell"; return 1
     end
     _info "NetworkManager will restart (D-Bus disconnect expected)"
     if not _run sudo -n systemctl restart -- NetworkManager.service
-        if set -l _cap (_run_capped); _warn "NetworkManager restart $_cap[1] (non-fatal)"; _log "NM_RESTART_TIMEOUT: context=finalize"; _phase_record "Finalize: NetworkManager restart" WARN "$_cap[2]"; return 0; end
+        if set -l _cap (_run_capped); _warn "NetworkManager restart $_cap[1] (non-fatal)"; _log "NM_RESTART_TIMEOUT: context=finalize"; _phase_record "Finalize: NetworkManager restart" WARN "$_cap[2]"; return 1; end
         set -l _why "restart failed"; set -l _cell "restart failed (applies next boot)"; set -l _key NM_RESTART_FAIL
         set -l _nr (_run_norun); and begin; set _why "restart not run ($_nr[1])"; set _cell "not run ($_nr[1]); applies next boot"; set _key NM_RESTART_$_nr[2]; end
         set -l _ab (_applies_at_boot NetworkManager.service); or set _cell (string replace "applies next boot" "unit not enabled" -- "$_cell")
-        _warn "NetworkManager $_why — drop-in $_ab (non-fatal)"; _log "$_key: context=finalize"; _phase_record "Finalize: NetworkManager restart" WARN "$_cell"; return 0 # failed or not run: nothing to settle
+        _warn "NetworkManager $_why — drop-in $_ab (non-fatal)"; _log "$_key: context=finalize"; _phase_record "Finalize: NetworkManager restart" WARN "$_cell"; return 1 # failed or not run: nothing to settle
     else
         _phase_record "Finalize: NetworkManager restart" PASS "restarted"
     end
     set -l _nm_delay $NM_RESTART_DELAY; string match -qr '^\d+\z' -- "$_nm_delay"; or set _nm_delay 3 # guard non-integer override
     command sleep $_nm_delay </dev/null 2>/dev/null; or _warn "Sleep interrupted during the NetworkManager restart settle window"; return 0
 end
-function _if_wireplumber_restart --description "_install_finalize sub: Try-restart WirePlumber so a changed or owed bluez5.roles drop-in applies"
+function _if_wireplumber_restart --description "_install_finalize sub: Try-restart WirePlumber so a changed or owed bluez5.roles drop-in applies (rc 1: still owed)"
     if not contains -- "$HOME/.config/wireplumber/wireplumber.conf.d/51-ry-bluez-roles.conf" $argv # unchanged bytes, none owed: no audio blip
         _log "WIREPLUMBER_RESTART_SKIP_UNCHANGED: drop-in not changed this run, no restart owed"
         _phase_record "Finalize: WirePlumber restart" SKIP "bluez5.roles unchanged (no restart pending)"; return 0
@@ -3936,7 +4035,7 @@ function _if_wireplumber_restart --description "_install_finalize sub: Try-resta
     _has_wireplumber; set -l _hu $status
     if test "$_hu" -eq 2
         _warn "wireplumber.service not restarted (user manager query failed) — bluez5.roles applies at next boot or login (non-fatal)"; _log "WIREPLUMBER_RESTART_NORUN: context=finalize"
-        _phase_record "Finalize: WirePlumber restart" WARN "user manager query failed (applies next boot)"; return 0
+        _phase_record "Finalize: WirePlumber restart" WARN "user manager query failed (applies next boot)"; return 1
     end
     if test "$_hu" -ne 0
         set -l _w "not installed"; test "$_hu" -eq 3; and set _w "masked, not restarted"
@@ -3944,7 +4043,7 @@ function _if_wireplumber_restart --description "_install_finalize sub: Try-resta
         return 0
     end
     if _run systemctl --user try-restart -- wireplumber.service # try-restart: never starts it outside a session
-        _phase_record "Finalize: WirePlumber restart" PASS "bluez5.roles changed or owed; restarts if running"
+        _phase_record "Finalize: WirePlumber restart" PASS "bluez5.roles changed or owed; restarts if running"; return 0
     else if set -l _cap (_run_capped)
         _warn "wireplumber.service restart $_cap[1] (non-fatal)"; _log "WIREPLUMBER_RESTART_TIMEOUT: context=finalize"; _phase_record "Finalize: WirePlumber restart" WARN "$_cap[2]"
     else
@@ -3952,6 +4051,27 @@ function _if_wireplumber_restart --description "_install_finalize sub: Try-resta
         set -l _nr (_run_norun); and begin; set _why "restart not run ($_nr[1])"; set _cell "not run ($_nr[1]); applies next boot"; set _key WIREPLUMBER_RESTART_$_nr[2]; end
         _warn "wireplumber.service $_why — bluez5.roles applies at next boot or login (non-fatal)"; _log "$_key: context=finalize"
         _phase_record "Finalize: WirePlumber restart" WARN "$_cell"
+    end
+    return 1
+end
+function _if_settle_pending --argument-names nm_rc wp_rc pd_res --description "_install_finalize sub: Keep failed and deferred applies on the pending list; strike the rest"
+    set -l _owed $argv[4..]; set -l _still; set -l _gone
+    for _d in $SYSTEM_DESTINATIONS $USER_DESTINATIONS
+        switch (_post_hook_for_target "$_d")
+            case resolved nft regdom; contains -- "$_d" $_owed; and set -a _still "$_d" # its step strikes it once applied: still listed, it failed
+            case nm; test "$nm_rc" -ne 0; and set -a _still "$_d"
+            case envd; test "$pd_res" = WARN; and set -a _still "$_d"
+            case wireplumber; test "$wp_rc" -ne 0; and set -a _still "$_d"
+        end
+    end
+    for _d in $_owed; contains -- "$_d" $_still; or set -a _gone "$_d"; end # applied, or left to the reboot or login
+    if not set -q _still[1]
+        if command rm -f -- "$_RY_HOME_DIR/pending-apply" 2>/dev/null; set -q _gone[1]; and _log "PENDING_APPLY_DROPPED: $_gone (Finalize ran)"; else; _log "PENDING_APPLY_CLEAR_FAIL: $_RY_HOME_DIR/pending-apply (a re-run this boot re-applies)"; end
+    else if test "$_owed" = "$_still" # on file already: no rewrite, no second SAVED row
+    else if _pending_apply_write $_still
+        _log "PENDING_APPLY_SAVED: $_still"; set -q _gone[1]; and _log "PENDING_APPLY_DROPPED: $_gone (Finalize ran)"
+    else
+        _log "PENDING_APPLY_SAVE_FAIL: $_RY_HOME_DIR/pending-apply"
     end
     return 0
 end
@@ -3996,18 +4116,8 @@ function _install_finalize --description "Finalize: user reload, PowerDevil re-a
         _info "Skipping systemctl --user daemon-reload (no active user bus — log in graphically or run loginctl enable-linger)"; _log "USER_DAEMON_RELOAD_SKIP: no active user bus"
         _phase_record "Finalize: systemctl --user reload" SKIP "no active user bus"; contains -- "$HOME/.config/environment.d/10-environment.conf" $_apply; and set _pd_ev "no active user bus (applies at next login)"
     end
-    _phase_record "Finalize: PowerDevil env re-apply" $_pd_res "$_pd_ev"; _if_wireplumber_restart $_apply; _if_trim_pacman_cache; _if_nm_restart $_apply
-    if set -q _RY_NM_RESTART_DEFERRED # deferred over Wi-Fi: a re-run this boot still owes the restart
-        if test "$_owed" = /etc/NetworkManager/conf.d/99-cachyos-nm.conf # on file alone already: no rewrite, no second SAVED row
-        else if _pending_apply_write /etc/NetworkManager/conf.d/99-cachyos-nm.conf
-            _log "PENDING_APPLY_SAVED: /etc/NetworkManager/conf.d/99-cachyos-nm.conf"
-            set -l _gone (string match -v -- /etc/NetworkManager/conf.d/99-cachyos-nm.conf $_owed); set -q _gone[1]; and _log "PENDING_APPLY_DROPPED: $_gone (Finalize ran)"
-        else
-            _log "PENDING_APPLY_SAVE_FAIL: $_RY_HOME_DIR/pending-apply"
-        end
-    else
-        if command rm -f -- "$_RY_HOME_DIR/pending-apply" 2>/dev/null; set -q _owed[1]; and _log "PENDING_APPLY_DROPPED: $_owed (Finalize ran)"; else; _log "PENDING_APPLY_CLEAR_FAIL: $_RY_HOME_DIR/pending-apply (a re-run this boot re-applies)"; end # Finalize ran: each owed apply is done or handed to reboot/login
-    end
+    _phase_record "Finalize: PowerDevil env re-apply" $_pd_res "$_pd_ev"; _if_wireplumber_restart $_apply; set -l _wp_rc $status; _if_trim_pacman_cache; _if_nm_restart $_apply; set -l _nm_rc $status
+    _if_settle_pending $_nm_rc $_wp_rc $_pd_res $_owed
     return 0
 end
 
@@ -4127,13 +4237,16 @@ function _idf_boot_crit_banner --argument-names why --description "Forced DO-NOT
     set -l _mkd $_RY_GEN_MKD; set -l _gen $_RY_GEN_LDR; set -q _gen[1]; or set _gen (_hand_sudo)" sdboot-manage gen"
     set -l _pf "Let pacman finish"; string match -q -- '*/db.lck *' "$_syu"; and set _pf "pacman died holding its lock"
     set -l _then "the re-run completes it"; set -q _mkd[1]; and set _then "then $_mkd — $_then"; set -q _RY_PKG_OWED[1]; and set _then "then install what the upgrade left out: $_syu"; set -q _ko[1]; and set _then "then reinstall the kernel: $_syu"
-    set -l _rm; test "$_RY_ESP_FALLBACK" = true; or set _rm (_boot_leftovers "$_bb"); set -q _rm[1]; and set _rm "sudo rm -f "(string escape -- $_rm | string join -- ' ')
-    set -l _fix "  2. Rebuild: "(string join ' && ' -- $_rm $_mkd "sudo env -C / mkinitcpio -P" "$_gen" "sudo bootctl --graceful update"); _db_lck_held; and set _fix "$_fix (once no package manager holds /var/lib/pacman/db.lck)" # env -C /: typed in a FUSE mount of the user's own, which root may not enter, mkinitcpio fails
+    set -l _rm; set -l _own; test "$_RY_ESP_FALLBACK" = true; or for _f in (_boot_leftovers "$_bb") # a preset or an entry can be the user's own: renamed, not deleted, as mkinitcpio reads *.preset alone, and systemd-boot and sdboot-manage gen *.conf
+        if string match -qir -- '\.(preset|conf)$' "$_f"; set -a _rm "sudo mv --backup=t "(string escape -- "$_f" "$_f.off" | string join -- ' '); set _own "     A file renamed to .off names a kernel that is not installed; if it is your own, give it its name back once that kernel's image is in place"
+        else; set -a _rm "sudo rm -f "(string escape -- "$_f"); end # an empty image
+    end
+    set -l _fix "  2. Rebuild: "(string join '; ' -- $_rm (string join ' && ' -- $_mkd "sudo env -C / mkinitcpio -P" "$_gen" "sudo bootctl --graceful update")); _db_lck_held; and set _fix "$_fix (once no package manager holds /var/lib/pacman/db.lck)" # env -C /: typed in a FUSE mount of the user's own, which root may not enter, mkinitcpio fails
     set -q _ko[1]; and set _fix "  2. Reinstall the kernel, so that its pacman hooks run: $_syu"
     test "$_kr" -eq 3; and set _fix "  2. Let a kernel have an image and an entry in $_bb/ again — UKIs alone (USE_UKI=\"yes\" in /etc/sdboot-manage.conf.d/, or presets without an initramfs) are not supported; then "(string replace -- '  2. R' r "$_fix")
     test "$_RY_KERNELS" = linux-cachyos-eac; and set _fix "  2. Install another kernel: "(_syu_cmd $_ko $_RY_PKG_OWED linux-cachyos)" — linux-cachyos-eac alone is not supported, as sdboot-manage writes no entry for it"
     test "$why" = pacman; and set _fix "  2. $_pf: $_syu — the re-run then rebuilds the initramfs and entries"
-    test "$_RY_ESP_FALLBACK" = true; and set _fix "  2. Check the ESP mount (findmnt /boot), then re-run — ESP autodetect fell back to /boot: no sdboot-manage gen by hand"
+    test "$_RY_ESP_FALLBACK" = true; and set _fix "  2. Check the ESP mount (findmnt /boot), then "(_again)" — ESP autodetect fell back to /boot: no sdboot-manage gen by hand"
     set -q _RY_BOOT_REFUSED; and set _fix "  2. Resolve the earlier FAIL row — a gate refused the boot rebuild; $_then"
     set -l _lw false; set -q _RY_LOG_WRITE_FAIL; and test "$_RY_LOG_WRITE_FAIL" = true; and set _lw true # _log stops at the first failed write: read after the head's _log
     set -q _RY_OUTPUT_BROKEN; and test -z "$why"; and set why unread # stderr gone: the FAIL row or [ERR] line may have gone with it, so step 2 names the log
@@ -4141,16 +4254,16 @@ function _idf_boot_crit_banner --argument-names why --description "Forced DO-NOT
     set -q _RY_BOOT_REFUSED; and test -n "$why"; and test "$_lw" = true; and set _fix "  2. Resolve the earlier failure (JSONL log writes failed, so the log may not hold it) — the boot rebuild refuses until it is fixed; $_then"
     set -q _RY_BOOT_REFUSED; and test "$MODE" = install-file; and test -z "$why"; and set _fix "  2. Resolve the [ERR] above — a gate refused the boot rebuild; $_then" # no matrix
     set -l _rerun "  3. Re-run ry-install (idempotent) — only reboot once the verdict is PASS or PASS-WITH-WARNINGS"
-    test "$MODE" = install-file; and set _rerun "  3. Re-run the same --install-file (idempotent) — only reboot once it exits 0"
+    test "$MODE" = install-file; and set _rerun "  3. Re-run the same --install-file (idempotent) — only reboot once it exits 0; ry-install with no argument is no retry of it: it starts the full unattended install"
     set -l _lg "JSONL log captures the exact failure: $LOG_FILE"; test "$_lw" = true; and set _lg "JSONL log writes failed — the failure may be missing from: $LOG_FILE"
-    set -l _steps "Recovery steps:" "  1. Inspect: sudo ls -la "(string escape -- "$_bb")"/; sudo bootctl list" "$_fix" "$_rerun" "$_lg"
+    set -l _steps "Recovery steps:" "  1. Inspect: sudo ls -la "(string escape -- "$_bb")"/; sudo bootctl list" "$_fix" $_own "$_rerun" "$_lg"
     for _bcl in $_steps
         _log "INFO: $_bcl"; _msg_print --force INFO "$_bcl"
     end
     set -q _RY_OUTPUT_BROKEN; and printf '%s\n' "" "[ERR] $_head" "[INFO] "$_steps >/dev/tty # stderr has no reader left, as when the same Ctrl-C ended a tee: this one warning goes to the terminal itself; without a terminal, fish's error line about it goes to that same stderr
     set --erase -g _RY_BOOT_CRIT_PENDING # printed in full: a teardown must not repeat it
 end
-function _rdi_hint --description "_rdi_summary and _eac_hint sub: Forced manual-step line (install pins QUIET, which hides _info)"; _log "INFO: "(string join -- " " $argv); _msg_print --force INFO $argv; end
+function _rdi_hint --description "_rdi_summary, _eac_hint, and _lost_hint sub: Forced manual-step line (install pins QUIET, which hides _info)"; _log "INFO: "(string join -- " " $argv); _msg_print --force INFO $argv; end
 function _rdi_summary --description "_ry_do_install sub: Matrix, then the DO NOT REBOOT banner or the forced manual steps"
     if test "$INSTALL_HAD_ERRORS" = true # install pins QUIET: the matrix prints; these lines are JSONL-only
         _log "ECHO: INSTALLATION FINISHED WITH ERRORS"; _log "ERR: Some steps had errors — review log for details"
@@ -4172,7 +4285,7 @@ function _rdi_summary --description "_ry_do_install sub: Matrix, then the DO NOT
         end
     end
     set -q _RY_NFT_KMODS_GONE; and _rdi_hint "Manual step: /etc/nftables.conf NOT deployed — running kernel $_RY_NFT_KMODS_GONE's modules are gone (upgraded since boot), so nft -c could not validate it; reboot, then re-run $_RY_SELF"
-    _eac_hint
+    _eac_hint; _lost_hint; _ssh_hint
     test "$SYSTEM_UPGRADED" = true; and _rdi_hint "Manual step: -Syu ran unattended — review archlinux.org/news and cachyos.org/blog for this upgrade's notes"
     _log "INFO: Post-reboot verification: ./ry-verify.fish in the ry-verify clone"
     if test "$INSTALL_HAD_ERRORS" = true; _log "WARN: Done (with errors — see above)"; else; _log "OK: Done!"; end
@@ -4258,6 +4371,7 @@ function _ry_do_install_file --argument-names _mdst --description "Install a sin
         _esp_layout_ok "$_bp"; set -l _lo $status; if test "$_lo" -ne 0; set -l _k INSTALL_FILE_ESP_LAYOUT_REFUSED; test "$_lo" -eq 2; and set _k INSTALL_FILE_ESP_LAYOUT_LAPSE; _log "$_k: target=$_mdst"; _log_section "INSTALL-FILE END"; return $EXIT_PREFLIGHT; end
         if not _sdboot_fallback_vfat_ok; _log "INSTALL_FILE_SDBOOT_REFUSED: target=$_mdst"; _log_section "INSTALL-FILE END"; return $EXIT_PREFLIGHT; end
         if test -f /var/lib/pacman/db.lck; _db_locked_err; _log "INSTALL_FILE_PACMAN_LOCKED: target=$_mdst"; _log_section "INSTALL-FILE END"; return $EXIT_PREFLIGHT; end # a transaction's hooks can build the same images and entries
+        set -g _RY_BOOT_CONFS (_boot_confs "$_bp")
     end
     if test "$_if_tag" = boot # HOOKS/MODULES and disk space (preflight parity): refuse pre-write
         set -l _mki_ok true; _ry_validate_mkinitcpio_hooks; or set _mki_ok false; _ry_validate_mkinitcpio_modules; or set _mki_ok false
@@ -4328,7 +4442,7 @@ function _post_cmdline --argument-names target --description "Post-hook: sdboot-
     set -l _sbm (_pac_read pacman -Q -- systemd-boot-manager 2>/dev/null | string match -rg -- '^\S+ (?:\d+:)?(\d+)') # 22 builds the options line from this file alone; from 23, LINUX_OPTIONS follows it, and an unknown version reads as 23 and later
     set -l _from "from $target, then LINUX_OPTIONS in /etc/sdboot-manage.conf"; test -n "$_sbm"; and test "$_sbm" -lt 22; and set _from "from LINUX_OPTIONS in /etc/sdboot-manage.conf, not $target"
     test -n "$_sbm"; and test "$_sbm" -eq 22; or _info "  sdboot-manage builds the entries' options $_from — for a KERNEL_PARAMS change, --install-file /etc/sdboot-manage.conf too"
-    set -l _uk (sudo -n find -L /etc/mkinitcpio.d -maxdepth 1 -name '*.preset' -type f -exec grep -lE '^[[:alnum:]_]+_(uki|efi_image)=' '{}' + 2>/dev/null | string match -rg -- '([^/]+)\.preset$') # -L: mkinitcpio -P reads a linked preset too; an indented line is from sdboot-manage's own UKI mode: its gen, the next step, rebuilds that UKI, or turns it back into an image once the mode is off
+    set -l _uk (sudo -n find -L /etc/mkinitcpio.d -maxdepth 1 -name '*.preset' -type f -exec grep -lE '^[[:alnum:]_]+_(uki|efi_image)=["\']?[^"\'[:space:]#]' '{}' + 2>/dev/null | string match -rg -- '([^/]+)\.preset$') # -L: mkinitcpio -P reads a linked preset too; an indented line is from sdboot-manage's own UKI mode: its gen, the next step, rebuilds that UKI, or turns it back into an image once the mode is off
     set -q _uk[1]; and _info "  A kernel built as a UKI ($_uk) keeps the command line of its last build — for a KERNEL_PARAMS change, --install-file /etc/mkinitcpio.conf too, which runs mkinitcpio -P"
     _post_boot_apply "$target" true
 end
@@ -4368,13 +4482,13 @@ function _post_nmdispatch --argument-names target --description "Post-hook: daem
 end
 function _post_nm --argument-names target --description "Post-hook: restart NetworkManager; deferred when Wi-Fi is, or may be under, the active route"
     if not command -q NetworkManager
-        _warn "NetworkManager config deployed but NetworkManager not installed — restart skipped; install networkmanager, then the full install enables NetworkManager.service, which reads the drop-in"
+        _warn "NetworkManager config deployed but NetworkManager not installed — restart skipped; install networkmanager, then enable its unit, which reads the drop-in as it starts: sudo systemctl enable NetworkManager.service"
         _log "POST_NM_SKIP_NO_NM: target=$target"; _pending_apply_drop "$target"; return 0
     end
-    if _is_wifi_active_route
-        _warn "NetworkManager config deployed but restart deferred — Wi-Fi is, or may be under, the active route"
+    if set -l _h (_nm_restart_held)
+        _warn "NetworkManager config deployed but restart deferred — $_h[1]"
         set -l _ab (_applies_at_boot NetworkManager.service); and set _ab "will not take effect until next boot or a manual restart"
-        _info "  Config change $_ab"; _log "POST_NM_RESTART_DEFERRED: reason=wifi_active_route target=$target"
+        _info "  Config change $_ab"; _log "POST_NM_RESTART_DEFERRED: reason=$_h[2] target=$target"
         _pending_apply_save "$target" # filed before the write; rewrites only if that save failed
         return 0
     end
@@ -4465,11 +4579,12 @@ end
 # ── POST-HOOKS: HARDWARE + FIREWALL (CPUPOWER, NFT, REGDOM, BT, UDEV, MODPROBE) ──
 function _post_cpupower --argument-names target --description "Post-hook: restart cpupower.service after /etc/default/cpupower-service.conf change"
     if not test -e /usr/lib/systemd/system/cpupower.service # the cpupower package ships the unit
-        _warn "cpupower-service.conf deployed but cpupower not installed — restart skipped; install cpupower, then the full install enables cpupower.service, which applies the governor"
+        _warn "cpupower-service.conf deployed but cpupower not installed — restart skipped; install cpupower, then start its unit, which applies the governor: sudo systemctl enable --now cpupower.service"
         _log "POST_CPUPOWER_SKIP_NO_UNIT: target=$target"; return 0
     end
     set -l _cen; command -q systemctl; and set _cen (command systemctl is-enabled -- cpupower.service 2>/dev/null | string trim --); test -n "$_cen"; or set _cen unknown # only an enabled unit sets the governor at boot
-    set -l _cb "applies at next boot"; test "$_cen" = enabled; or set _cb "is not applied at boot (cpupower.service is $_cen; the full install enables it)"
+    set -l _cb "applies at next boot"; test "$_cen" = enabled; or set _cb "is not applied at boot (cpupower.service is $_cen)"
+    test "$_cen" = disabled; and set _cb "is not applied at boot (cpupower.service is disabled; by hand: sudo systemctl enable cpupower.service)"
     test "$_cen" = masked; and set _cb "is not applied at boot (cpupower.service is masked)"
     set -l _lv "live until reboot only"; test "$_cen" = unknown; and set _cb "applies at next boot if cpupower.service is enabled"; and set _lv live # a failed query is no verdict
     test "$_cen" = masked-runtime; and set _cb "applies at next boot if cpupower.service is enabled (masked until then: sudo systemctl unmask --runtime cpupower.service)" # that mask lives in /run and hides the enable state
@@ -4487,13 +4602,14 @@ end
 function _post_nft --argument-names target --description "Post-hook: validate, then restart nftables.service to reload the ruleset"
     set -l _new false; contains -- "$target" $_RY_DEPLOY_CHANGED_DSTS; and set _new true # written by this run, so prevalidate ran; an owed re-run writes nothing
     if not command -q nft # nothing can load the ruleset yet
-        set -l _w "nft(8) not installed — /etc/nftables.conf deployed but not validated or loaded; the full install adds nftables and enables nftables.service"
+        set -l _w "nft(8) not installed — /etc/nftables.conf deployed but not validated or loaded; install nftables, then re-run $_RY_SELF --install-file $target"
         if test "$_new" = true; _msg_nocount WARN "$_w"; else; _warn "$_w"; end # prevalidate counted it
         _log "POST_NFT_SKIP_NO_NFT: target=$target"; return 0
     end
     set -l _nen; command -q systemctl; and set _nen (command systemctl is-enabled -- nftables.service 2>/dev/null | string trim --); test -n "$_nen"; or set _nen unknown # only an enabled unit loads the ruleset at boot
     set -l _nb "applies when the service next starts (at next boot)"; set -l _retry "sudo systemctl restart nftables.service"
-    test "$_nen" = enabled; or set _nb "is not loaded at boot (nftables.service is $_nen; the full install enables it)"
+    test "$_nen" = enabled; or set _nb "is not loaded at boot (nftables.service is $_nen)"
+    test "$_nen" = disabled; and set _nb "is not loaded at boot (nftables.service is disabled; by hand: sudo systemctl enable nftables.service, then sudo ufw disable if ufw is on)"
     test "$_nen" = masked; and set _nb "is not loaded at boot (nftables.service is masked)"; and set _retry "sudo systemctl unmask nftables.service && sudo systemctl enable nftables.service && $_retry" # enable --now leaves an active unit as it is
     set -l _lv "live until reboot only"; test "$_nen" = unknown; and set _nb "applies at next boot if nftables.service is enabled"; and set _lv live # a failed query is no verdict
     test "$_nen" = masked-runtime; and set _nb "applies at next boot if nftables.service is enabled (masked until then)"; and set _retry "sudo systemctl unmask --runtime nftables.service && $_retry" # that mask lives in /run and hides the enable state
@@ -4514,7 +4630,7 @@ function _post_nft --argument-names target --description "Post-hook: validate, t
         _log "$_key: target=$target"; return 0
     end
     if _run sudo -n systemctl restart -- nftables.service # oneshot re-runs nft -f (no ExecReload)
-        _ok "nftables ruleset applied (systemctl restart — oneshot re-runs nft -f)"; _pending_apply_drop "$target" # applied: a later run owes nothing
+        _ok "nftables ruleset applied (systemctl restart — oneshot re-runs nft -f)"; _ssh_hint; _pending_apply_drop "$target" # applied: a later run owes nothing
         test "$_nen" = enabled; or begin; _warn "nftables ruleset $_lv — it $_nb"; _log "POST_NFT_NOT_ENABLED: target=$target is-enabled=$_nen"; end
     else if set -l _cap (_run_capped)
         _warn "nftables restart $_cap[1] (non-fatal; file deployed)"; _log "POST_NFT_RESTART_TIMEOUT: target=$target"
@@ -4540,7 +4656,7 @@ function _post_regdom --argument-names target --description "Post-hook: apply wi
 end
 function _post_bluetooth --argument-names target --description "Post-hook: try-restart bluetooth.service (only if running) after /etc/bluetooth/main.conf change"
     if not test -e /usr/lib/systemd/system/bluetooth.service # bluez ships the unit; bluetoothctl comes from bluez-utils
-        _warn "bluetooth/main.conf deployed but bluez not installed — restart skipped; install bluez, then the full install enables bluetooth.service, which reads the keys"
+        _warn "bluetooth/main.conf deployed but bluez not installed — restart skipped; install bluez, then start its unit, which reads the keys: sudo systemctl enable --now bluetooth.service"
         _log "POST_BT_SKIP_NO_BLUEZ: target=$target"; return 0
     end
     set -l _ben; command -q systemctl; and set _ben (command systemctl is-enabled -- bluetooth.service 2>/dev/null | string trim --)
@@ -4588,6 +4704,7 @@ function _post_udev --argument-names target --description "Post-hook: reload ude
     end
     if _run sudo -n udevadm trigger --subsystem-match=block --subsystem-match=cpu --action=change # drm and input rules take effect on device add (boot, reconnect)
         _ok "udev rules reloaded; block and cpu devices re-triggered"; _pending_apply_drop "$target" # applied: a later run owes nothing
+        _info "  Not re-triggered: the GPU level applies at the next boot, the controller rule when the controller reconnects" # drm needs an add event, and a live session keeps an input device as it found it
     else
         set -l _why failed; set -l _key POST_UDEV_TRIGGER_FAIL
         set -l _nr (_run_norun); and begin; set _why "not run ($_nr[1])"; set _key POST_UDEV_TRIGGER_$_nr[2]; end
@@ -4595,9 +4712,12 @@ function _post_udev --argument-names target --description "Post-hook: reload ude
     end
     return 0
 end
-function _post_modprobe --argument-names target --description "Post-hook: say that a modprobe.d change needs a reboot"
+function _post_modprobe --argument-names target --description "Post-hook: say that a modprobe.d change needs a reboot, and when the initramfs needs the new copy"
     _info "modprobe.d $target changed — modprobe reads it at module load: reboot, or rmmod/modprobe the affected module"
-    _info "  No initramfs rebuild needed for this file"; return 0
+    if _ry_get_file_content "$target" 2>/dev/null | string match -qrv -- '^\s*(#|\z|blacklist\s+amdxdna\s*\z)' # modconf copies the file into the image, which holds amdgpu but no amdxdna
+        _info "  The initramfs keeps the copy of its last build — for a module that loads there, such as amdgpu, --install-file /etc/mkinitcpio.conf too, which runs mkinitcpio -P"
+    else; _info "  No initramfs rebuild needed for this file"; end
+    return 0
 end
 
 # ── PRE-DISPATCH EXIT (ARGPARSE-ERROR + EARLY-BAIL LOG CLEANUP) ──
